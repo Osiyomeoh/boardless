@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+# boardless sheet: the run sheet. A local page that runs one C program on QNX 8.0 at a time and draws where the
+# time went: qcc, mkqnximage, then QEMU booting QNX and running the program. Runs inside the container; the Mac's
+# `boardless sheet` starts it. Python standard library only (python3 is already in the image).
+#
+# Only the person at the Mac can drive it. The host publishes the port on 127.0.0.1 alone and passes a random key
+# for this session. Every /api call must carry that key in X-Boardless-Token, and its Host and Origin headers must
+# name the loopback address, so another web page open in the same browser can't start a run (cross-site requests,
+# DNS rebinding). The page reads files only below the mounted folder and never writes any.
+import hmac
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+KEY = os.environ.get("BOARDLESS_SHEET_TOKEN", "")
+PUBLIC_PORT = os.environ.get("BOARDLESS_SHEET_PORT", "7788")
+LISTEN = (os.environ.get("BOARDLESS_SHEET_BIND", "0.0.0.0"), int(os.environ.get("BOARDLESS_SHEET_LISTEN", "7788")))
+SRC = os.path.realpath(os.environ.get("BOARDLESS_SRC", "/src"))
+DIR_NAME = os.environ.get("BOARDLESS_SHEET_DIR", os.path.basename(SRC))
+RUNNER = shlex.split(os.environ.get("BOARDLESS_RUNNER", "bash /opt/boardless/boardless-inside run"))
+SDP_ENV = os.path.expanduser("~/qnx800/qnxsdp-env.sh")
+STATIC_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sheet")
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/sheet.css": ("sheet.css", "text/css; charset=utf-8"),
+    "/sheet.js": ("sheet.js", "text/javascript; charset=utf-8"),
+}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
+       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+HOSTS = {f"127.0.0.1:{PUBLIC_PORT}", f"localhost:{PUBLIC_PORT}"}
+ORIGINS = {"http://" + h for h in HOSTS}
+MAX_BODY = 64 * 1024
+MAX_SOURCE = 512 * 1024
+MAX_FILES = 400
+MAX_WALK = 20000
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def clean(raw):
+    """One output line as text, without colour codes or line ending."""
+    return ANSI.sub("", raw.decode("utf-8", "replace")).rstrip("\r\n")
+
+
+# The messages cmd_run in boardless-inside prints, in order. tests/test_sheet.py feeds it real ones.
+BUILT = re.compile(r"^built .+ for QNX 8\.0 x86_64 in (?P<s>[0-9.]+)s$")
+IMAGE = re.compile(r"^QEMU image ready in (?P<s>[0-9.]+)s$")
+EXITED = re.compile(r"^.+ exited with (?P<code>-?\d+) \(boot \+ run (?P<s>[0-9.]+)s;")
+TIMEOUT = re.compile(r"^no exit marker within (?P<s>\d+)s")
+
+
+class Trace:
+    """Sorts `boardless-inside run` output into phases: build (qcc), image (mkqnximage), boot (QEMU booting QNX,
+    then the program). Lines that aren't boardless's own messages belong to the phase they arrive in."""
+
+    STREAM = {"build": "qcc", "image": "mkqnximage", "boot": "program", "console": "console"}
+
+    def __init__(self):
+        self.phase = "build"
+        self.seen_output = False
+
+    def feed(self, line):
+        if not line.startswith("[boardless] "):
+            ev = {"type": "line", "stream": self.STREAM.get(self.phase, "other"), "text": line}
+            if ev["stream"] == "program" and not self.seen_output:
+                ev["first"] = self.seen_output = True
+            return [ev]
+        msg = line[len("[boardless] "):]
+        ev = [{"type": "note", "text": msg}]
+        m = None
+        if msg.startswith("qcc "):
+            ev.append({"type": "phase", "phase": "build", "state": "start", "cmd": msg})
+        elif (m := BUILT.match(msg)):
+            ev.append({"type": "phase", "phase": "build", "state": "done", "secs": float(m["s"])})
+            ev.append({"type": "phase", "phase": "image", "state": "start"})
+            self.phase = "image"
+        elif (m := IMAGE.match(msg)):
+            ev.append({"type": "phase", "phase": "image", "state": "done", "secs": float(m["s"])})
+        elif msg.startswith("booting QNX"):
+            ev.append({"type": "phase", "phase": "boot", "state": "start"})
+            self.phase = "boot"
+        elif (m := EXITED.match(msg)):
+            ev.append({"type": "phase", "phase": "boot", "state": "done", "secs": float(m["s"]),
+                       "code": int(m["code"])})
+            self.phase = "done"
+        elif (m := TIMEOUT.match(msg)):
+            ev.append({"type": "phase", "phase": "boot", "state": "timeout", "secs": float(m["s"])})
+            self.phase = "console"
+        elif msg == "build failed":
+            ev.append({"type": "phase", "phase": "build", "state": "failed"})
+        elif msg.startswith("mkqnximage failed"):
+            ev.append({"type": "phase", "phase": "image", "state": "failed"})
+        return ev
+
+
+def source_path(rel):
+    """The real path of a .c or .h file below SRC, or None. Symbolic links that lead out of SRC don't count."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\x00" in rel or not rel.endswith((".c", ".h")):
+        return None
+    path = os.path.realpath(os.path.join(SRC, rel))
+    if not path.startswith(SRC + os.sep) or not os.path.isfile(path):
+        return None
+    return path
+
+
+def list_sources():
+    """The .c files below SRC, skipping hidden folders, at most MAX_FILES of them."""
+    found, walked = [], 0
+    for root, dirs, files in os.walk(SRC):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "node_modules")
+        walked += len(files)
+        for f in sorted(files):
+            if f.endswith(".c") and not f.startswith("."):
+                rel = os.path.relpath(os.path.join(root, f), SRC)
+                if source_path(rel):
+                    found.append(rel)
+        if len(found) >= MAX_FILES or walked >= MAX_WALK:
+            break
+    return sorted(found)[:MAX_FILES]
+
+
+def kill_session(sid, sig=signal.SIGTERM):
+    """Signal every process in session sid. cmd_run starts QEMU under `timeout`, which moves it into its own
+    process group, so killing the group would leave QEMU running. The session still holds them all."""
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                fields = f.read().rsplit(b")", 1)[-1].split()
+            if len(fields) > 3 and int(fields[3]) == sid:
+                os.kill(int(pid), sig)
+        except (OSError, ValueError):
+            pass
+
+
+def qemu_version():
+    try:
+        out = subprocess.run(["qemu-system-x86_64", "--version"], capture_output=True, text=True, timeout=20)
+        return out.stdout.splitlines()[0].strip()
+    except (OSError, IndexError, subprocess.SubprocessError):
+        return ""
+
+
+RUN_LOCK = threading.Lock()
+CURRENT = {"proc": None, "stopped": False}
+CURRENT_LOCK = threading.Lock()
+QEMU = qemu_version()
+
+
+def stop_run():
+    with CURRENT_LOCK:
+        proc = CURRENT["proc"]
+        if proc is None or proc.poll() is not None:
+            return False
+        CURRENT["stopped"] = True
+    kill_session(proc.pid)
+    return True
+
+
+class Sheet(BaseHTTPRequestHandler):
+    server_version = "boardless-sheet"
+    sys_version = ""
+
+    def log_message(self, fmt, *args):
+        pass  # no request log
+
+    def headers_common(self):
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", CSP)
+
+    def send(self, code, body, ctype="application/json; charset=utf-8"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.headers_common()
+        self.end_headers()
+        self.wfile.write(data)
+
+    def host_ok(self):
+        origin = self.headers.get("Origin")
+        return self.headers.get("Host", "") in HOSTS and (origin is None or origin in ORIGINS)
+
+    def allowed(self):
+        if not self.host_ok():
+            self.send(403, {"error": "the run sheet only answers on 127.0.0.1"})
+            return False
+        given = self.headers.get("X-Boardless-Token", "").encode()
+        if not KEY or not hmac.compare_digest(given, KEY.encode()):
+            self.send(401, {"error": "this page's key is missing or old: open the address `boardless sheet` printed"})
+            return False
+        return True
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path in STATIC:
+            if not self.host_ok():
+                return self.send(403, {"error": "the run sheet only answers on 127.0.0.1"})
+            name, ctype = STATIC[url.path]
+            with open(os.path.join(STATIC_DIR, name), "rb") as f:
+                return self.send(200, f.read(), ctype)
+        if url.path == "/api/files":
+            if self.allowed():
+                self.send(200, {"dir": DIR_NAME, "files": list_sources()})
+            return None
+        if url.path == "/api/source":
+            if not self.allowed():
+                return None
+            rel = parse_qs(url.query).get("path", [""])[0]
+            path = source_path(rel)
+            if path is None or os.path.getsize(path) > MAX_SOURCE:
+                return self.send(400, {"error": "not a .c or .h file in this folder"})
+            with open(path, "rb") as f:
+                return self.send(200, {"path": rel, "text": f.read().decode("utf-8", "replace")})
+        if url.path == "/api/status":
+            if self.allowed():
+                self.send(200, {"sdp": os.path.isfile(SDP_ENV), "qemu": QEMU, "running": RUN_LOCK.locked()})
+            return None
+        return self.send(404, {"error": "not found"})
+
+    def do_POST(self):
+        url = urlsplit(self.path)
+        if url.path not in ("/api/run", "/api/stop"):
+            return self.send(404, {"error": "not found"})
+        if not self.allowed():
+            return None
+        if url.path == "/api/stop":
+            return self.send(200, {"stopping": stop_run()})
+        if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            return self.send(415, {"error": "send JSON"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if not 0 < n <= MAX_BODY:
+            return self.send(400, {"error": "bad request body"})
+        try:
+            body = json.loads(self.rfile.read(n))
+            rel, args_text, timeout = body["file"], body.get("args", ""), body.get("timeout", 300)
+            args = shlex.split(args_text) if isinstance(args_text, str) and len(args_text) <= 4000 else None
+        except (ValueError, KeyError, TypeError):
+            return self.send(400, {"error": "arguments: a quote isn't closed"})
+        if source_path(rel) is None or not rel.endswith(".c"):
+            return self.send(400, {"error": "not a .c file in this folder"})
+        if args is None:
+            return self.send(400, {"error": "bad arguments"})
+        if type(timeout) is not int or not 10 <= timeout <= 3600:
+            return self.send(400, {"error": "timeout: a whole number of seconds from 10 to 3600"})
+        if not RUN_LOCK.acquire(blocking=False):
+            return self.send(409, {"error": "a run is going; wait for it or press Stop"})
+        try:
+            rel = os.path.relpath(source_path(rel), SRC)
+            # ./ keeps a file named like an option (-v.c) a file
+            self.stream_run(RUNNER + ["-t", str(timeout), "./" + rel, "--"] + args,
+                            {"file": rel, "args": args, "timeout": timeout})
+        finally:
+            RUN_LOCK.release()
+        return None
+
+    def stream_run(self, cmd, meta):
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.Popen(cmd, cwd=SRC, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as e:
+            return self.send(500, {"error": f"could not start the run: {e.strerror}"})
+        with CURRENT_LOCK:
+            CURRENT.update(proc=proc, stopped=False)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.headers_common()
+        self.end_headers()
+        listening = True
+
+        def emit(ev):
+            nonlocal listening
+            if listening:
+                ev["t"] = round(time.monotonic() - t0, 2)
+                try:
+                    self.wfile.write((json.dumps(ev) + "\n").encode())
+                except OSError:
+                    listening = False  # the page went away; the run still finishes, then frees the lock
+
+        emit({"type": "start", **meta})
+        trace = Trace()
+        for raw in iter(lambda: proc.stdout.readline(65536), b""):
+            for ev in trace.feed(clean(raw)):
+                emit(ev)
+        code = proc.wait()
+        with CURRENT_LOCK:
+            stopped = CURRENT["stopped"]
+            CURRENT.update(proc=None, stopped=False)
+        emit({"type": "end", "code": code if code >= 0 else None, "stopped": stopped})
+        return None
+
+
+def main():
+    if not KEY:
+        print("[boardless] no session key; start the run sheet with `boardless sheet`", file=sys.stderr)
+        return 2
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    server = ThreadingHTTPServer(LISTEN, Sheet)
+    server.daemon_threads = True
+    try:
+        server.serve_forever()
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        stop_run()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

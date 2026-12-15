@@ -6,6 +6,7 @@
 #                                             build, boot QNX 8.0, run it, exit with its exit code
 #   boardless shell                              a shell with the SDP environment (qcc, mkqnximage, ...)
 #   boardless doctor                             check the host, container and SDP
+#   boardless sheet [port]                       the run sheet: run a C file from this folder in your browser
 #
 # Works with macOS's bash 3.2. Licence: MIT.
 set -euo pipefail
@@ -19,7 +20,7 @@ VOLUME="${VOLUME:-boardless-home}"
 IMAGE="${IMAGE:-boardless:24.04}"
 
 say() { printf '\033[2m[boardless]\033[0m %s\n' "$*" >&2; }
-die() { printf '\033[31m[boardless]\033[0m %s\n' "$*" >&2; exit "${2:-1}"; }
+die() { printf '\033[31m[boardless]\033[0m %s\n' "$1" >&2; exit "${2:-1}"; }
 
 # A locally administered unicast MAC (02:xx:...) and a 32-hex machine-id. The SDP licence activation is
 # node-locked, so both stay fixed across container runs. Keep $QH; deleting it means activating again.
@@ -108,7 +109,33 @@ cmd_doctor() {
     docker image inspect "$IMAGE" >/dev/null 2>&1 && dock -- bash /opt/boardless/boardless-inside doctor
 }
 
-usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; }
+# The run sheet: a page on this Mac that runs one C file from this folder on QNX 8.0 and draws where the time
+# went. Docker publishes it on 127.0.0.1 only. The key in the address is new each time; it goes to the container in
+# the environment, not on docker's command line, and the page takes it out of the address bar once loaded.
+cmd_sheet() {
+    local port="${1:-7788}"
+    case "$port" in ""|*[!0-9]*) die "port: give a number from 1024 to 65535, not $port" 2 ;; esac
+    { [ "$port" -ge 1024 ] && [ "$port" -le 65535 ]; } || die "port: give a number from 1024 to 65535, not $port" 2
+    need_docker; need_image; ensure_identity
+    local BOARDLESS_SHEET_TOKEN url
+    BOARDLESS_SHEET_TOKEN="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+    export BOARDLESS_SHEET_TOKEN
+    url="http://127.0.0.1:$port/#$BOARDLESS_SHEET_TOKEN"
+    say "the run sheet for $(basename "$PWD"), on this Mac only. Open:"
+    printf '%s\n' "$url"
+    say "one run at a time, shared with boardless run. Ctrl-C stops it."
+    if [ -t 1 ] && command -v open >/dev/null; then
+        # Open the page once the server answers (Python under Rosetta takes a second or two to start).
+        ( for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+              curl -s -o /dev/null "http://127.0.0.1:$port/sheet.css" && { open "$url"; exit 0; }
+              sleep 0.5
+          done ) &
+    fi
+    dock --init -p "127.0.0.1:$port:7788" -e BOARDLESS_SHEET_TOKEN -e "BOARDLESS_SHEET_PORT=$port" \
+        -e "BOARDLESS_SHEET_DIR=$(basename "$PWD")" -- python3 -u /opt/boardless/boardless-sheet
+}
+
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
 
 main() {
     local c="${1:-}"; shift || true
@@ -117,6 +144,7 @@ main() {
         run) cmd_run "$@" ;;
         shell) cmd_shell ;;
         doctor) cmd_doctor ;;
+        sheet) cmd_sheet "$@" ;;
         ""|-h|--help|help) usage ;;
         *) usage; exit 2 ;;
     esac

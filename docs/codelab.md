@@ -329,6 +329,10 @@ hello from QNX 8.0.0 on x86pc, 2 CPU(s), pid 290835
 Run `./boardless setup <installer.run>` first if you skipped steps 3 and 4. It uses the same volume and
 identity files as this codelab.
 
+To watch where the time goes, run `./boardless sheet` instead. It opens a page on 127.0.0.1 where you pick a `.c`
+file, type its arguments and run it. Each run is drawn as a timing diagram with one lane each for `qcc`
+(step 5), `mkqnximage` (step 6) and QEMU (steps 7 and 8), next to the serial console and the exit code.
+
 ## 10. Next: QNX message passing
 
 `examples/power-cut/power-cut.c` models a home inverter battery through a day of grid supply and outages. It uses

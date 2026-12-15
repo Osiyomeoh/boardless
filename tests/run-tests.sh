@@ -24,6 +24,8 @@ out="$(./boardless run /etc/passwd 2>&1)"; rc=$?
 check "run refuses absolute source paths (exit 2)" '[ $rc = 2 ] && [[ "$out" == *"relative to this directory"* ]]'
 out="$(./boardless run ../x.c 2>&1)"; rc=$?
 check "run refuses paths outside the current directory (exit 2)" '[ $rc = 2 ]'
+# Found Dec 15 by the run sheet's tests: die printed "$*", so the exit code showed at the end of the message.
+check "die prints the message without its exit code" '[[ "$out" != *" 2" ]]'
 check "unknown command prints usage and exits 2" './boardless frobnicate >/dev/null 2>&1; [ $? = 2 ]'
 check "help shows the run command" './boardless --help | grep -q "boardless run"'
 unset DOCKER_CLI_HINTS
@@ -31,6 +33,19 @@ unset DOCKER_CLI_HINTS
 docker() { printf '%s\n' "${DOCKER_CLI_HINTS-unset}"; }
 hints="$(dock -- true 2>/dev/null)"; unset -f docker
 check "docker runs with its CLI hints off (no 'What's next' advert after a non-zero exit)" '[ "$hints" = false ]'
+check "help shows the sheet command" './boardless --help | grep -q "boardless sheet"'
+out="$(./boardless sheet 80 2>&1)"; rc=$?
+check "sheet refuses a port below 1024 (exit 2)" '[ $rc = 2 ] && [[ "$out" == *"1024 to 65535"* ]]'
+check "sheet refuses a port that isn't a number (exit 2)" './boardless sheet 7788x >/dev/null 2>&1; [ $? = 2 ]'
+# shellcheck disable=SC2317,SC2329  # called through need_docker, need_image and dock
+docker() { case "$1" in info|image) return 0 ;; esac; printf 'arg:%s\n' "$@"; printf 'env-key:%s\n' "${BOARDLESS_SHEET_TOKEN:-}"; }
+out="$(mkdir -p "$TMP/progs" && cd "$TMP/progs" && cmd_sheet 7799 2>/dev/null)"; unset -f docker
+url="$(grep '^http' <<<"$out")"; key="${url#*#}"
+check "sheet prints a loopback address with a fresh 48-hex key" '[[ "$url" =~ ^http://127\.0\.0\.1:7799/#[0-9a-f]{48}$ ]]'
+check "sheet publishes the port on 127.0.0.1 only" 'grep -qx "arg:127.0.0.1:7799:7788" <<<"$out" && ! grep -qx "arg:7799:7788" <<<"$out"'
+check "sheet runs the server under --init (reaps a stopped run)" 'grep -qx "arg:--init" <<<"$out" && grep -qx "arg:/opt/boardless/boardless-sheet" <<<"$out"'
+check "sheet passes the key in the environment, not in docker's arguments" 'grep -qx "env-key:$key" <<<"$out" && grep -qx "arg:BOARDLESS_SHEET_TOKEN" <<<"$out" && ! grep "^arg:" <<<"$out" | grep -q "$key"'
+check "sheet names the folder it serves" 'grep -qx "arg:BOARDLESS_SHEET_DIR=progs" <<<"$out"'
 
 echo "container: boardless-inside"
 # shellcheck source=../container/boardless-inside
@@ -86,6 +101,8 @@ check "refuses an argument mkqnximage would strip (exit 2)" '[ $rc = 2 ] && [[ "
 out="$( (cmd_run x.c -- "two"$'\n'"lines") 2>&1)"; rc=$?
 check "refuses an argument with a newline (exit 2)" '[ $rc = 2 ] && [[ "$out" == *"not supported"* ]]'
 check "accepts ordinary awkward arguments" 'check_args "7//2" "a/*b*/c" "\$HOME" "it'"'"'s" "%d|%s" 2>/dev/null'
+out="$( (die "build failed" 2) 2>&1)"; rc=$?
+check "container die prints the message alone and exits with the code" '[ $rc = 2 ] && [ "$out" = $'"'"'\033[31m[boardless]\033[0m build failed'"'"' ]'
 
 # Real QNX console captured from `boardless run examples/power-cut/power-cut.c -- -s 2,10,2,10 -t 2`
 out="$(read_console "$TMP/log1" 0 < tests/fixtures/console-power-cut-exit1.log 3>"$TMP/code1")"; rc=$?

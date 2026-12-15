@@ -56,6 +56,7 @@ after every Software Center call. boardless itself doesn't save your login. Type
 boardless run [-v] [-t secs] [-Idir -Dx -lfoo] file.c [more.c...] [-- args]
 boardless shell      # a shell in the container with qcc, mkqnximage and the rest of the SDP
 boardless doctor     # what is installed, and where
+boardless sheet      # the run sheet: run a C file from this folder in your browser
 ```
 
 - `run` builds with `qcc`, puts the binary on a fresh QNX disk image, boots it, runs it once with your arguments,
@@ -63,6 +64,33 @@ boardless doctor     # what is installed, and where
 - `-v` also shows the QNX boot log. `-t` sets the timeout in seconds (default 300). If the program hasn't exited
   by then, `run` prints the last console lines and exits 124.
 - Source files must be inside the current directory. It is mounted into the container.
+
+## Run sheet
+
+```
+./boardless sheet          # or ./boardless sheet 8080 for another port
+```
+
+`sheet` opens a page in your browser that does what `run` does, one `.c` file from the current folder at a time.
+Pick the file, type its arguments and press **Run on QNX 8.0**. Each run is drawn as a timing diagram: when `qcc`,
+`mkqnximage` and QEMU started and stopped, when the program first printed, and its exit code. Under it are the
+serial console, the source as it is on disk, and a table of the runs since the page opened, so you can compare a
+run's times with the one before.
+
+![The run sheet after power-cut ran on QNX 8.0 in QEMU: qcc 0.7 s, mkqnximage 11.0 s, QEMU and the program 21.0 s, exit code 1](docs/run-sheet.png)
+
+This is power-cut with `-s 2,10,2,10 -t 2`. It exits 1 on purpose: with ten hours off twice, the battery runs flat.
+
+- One `.c` file a run, with no compiler flags. For several files or `-I`, `-D`, `-l`, use `run`.
+- The source is read-only on the page. Edit it in your own editor and run it again.
+- One run at a time. A second run from the page is refused until the first ends or you press Stop. Don't use
+  `boardless run` while the page is running something: they share one work directory.
+- Stop ends the run, whichever step it is in, including QEMU.
+- Light theme only.
+- It listens on 127.0.0.1 only. Each `sheet` makes a new random key and puts it after the `#` in the address it
+  prints and opens. The page moves the key out of the address bar into the tab's session storage and sends it with
+  every request. The server also refuses requests whose Host or Origin isn't this port on 127.0.0.1 or localhost,
+  so other websites can't drive it. The key appears in your terminal and is passed to macOS `open`.
 
 ## What each part does
 
@@ -72,6 +100,8 @@ boardless doctor     # what is installed, and where
 - `container/boardless-inside`: runs in the container. `cmd_setup` installs the SDP through the QNX Software Center
   command line. `cmd_run` goes `qcc` → `mkqnximage` → QEMU, and `read_console` reads the exit code from the
   serial console.
+- `container/boardless-sheet` and `container/sheet/`: the run sheet's server, in Python's standard library, and its
+  page. The server runs `boardless-inside run` and turns its output into events for the page.
 - Docker volume `boardless-home`: holds the SDP and your licence. It is case-sensitive like the Linux hosts the SDP
   supports. A default APFS folder isn't.
 
@@ -183,9 +213,10 @@ To run it yourself (sources at the tags in the plan files): `eval/run-ports.sh a
 
 | Suite | Needs | What it covers | Last result |
 |---|---|---|---|
-| `tests/run-tests.sh` | bash only | MAC and machine-id pinning, path and argument refusals, Docker hints off, snippet contents, setup redacting the password and licence key from Software Center's logs (with a stub Software Center), reading exit codes from real QNX console captures | 31 passed, 0 failed |
+| `tests/run-tests.sh` | bash only | MAC and machine-id pinning, path and argument refusals, Docker hints off, snippet contents, setup redacting the password and licence key from Software Center's logs (with a stub Software Center), reading exit codes from real QNX console captures, `sheet` port checks and how it passes the key | 41 passed, 0 failed |
+| `tests/sheet-tests.sh` | Docker and the image, no SDP | the run sheet's server with a stub runner: the key, Host and Origin checks, the content policy, files outside the folder, a whole run's events, a build error, one run at a time, Stop ending QEMU | 16 passed |
 | `tests/args-preprocess.sh` | the SDP, no boot | 18 awkward arguments through mkqnximage's own preprocessor | 18 unchanged, 0 changed |
-| `tests/e2e.sh` | the SDP; about 5 min | 7 real runs on QNX 8.0, and 4 cases it must refuse or catch: compile error, a program that never exits, bad usage on the target, an absolute path | 11 passed, 0 failed (301 s, Dec 15) |
+| `tests/e2e.sh` | the SDP; about 5 min | 7 real runs on QNX 8.0, and 4 cases it must refuse or catch: compile error, a program that never exits, bad usage on the target, an absolute path | 11 passed, 0 failed (307 s, Dec 15) |
 
 CI (`.github/workflows/ci.yml`) runs shellcheck, the unit tests and a secret scan. The end-to-end suite needs a
 licensed SDP, so it runs only on my Mac.

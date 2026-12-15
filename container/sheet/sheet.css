@@ -1,0 +1,221 @@
+/* boardless run sheet. Tokens and reasons: the identity card (DESIGN.md in the private notes). A datasheet page:
+   paper, printing ink, hairline rules, one ink frame, and Kapton-tape amber for the one thing to press and for a
+   trace while it's high. Radius 0, no shadows, no transitions: only the timing diagram moves, because it's data. */
+:root {
+  --paper: oklch(0.985 0.006 95);
+  --paper-2: oklch(0.955 0.008 95);
+  --ink: oklch(0.24 0.02 260);
+  --ink-2: oklch(0.45 0.02 260);
+  --rule: oklch(0.82 0.012 260);
+  --tape: oklch(0.82 0.13 78);
+  --tape-press: oklch(0.76 0.14 74);
+  --tape-edge: oklch(0.55 0.12 65);
+  --fault: oklch(0.50 0.16 35);
+
+  --font-text: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono: Menlo, "DejaVu Sans Mono", monospace;
+  /* ratio 1.25 from 15 px */
+  --t-s: 12px;
+  --t-m: 15px;
+  --t-l: 18.75px;
+  --t-xl: 23.4px;
+  --t-exit: 57px;
+  --code: 13px;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  --hair: 1px solid var(--rule);
+  --frame: 1px solid var(--ink);
+  --radius: 0;
+  --control-h: 40px;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+html { background: var(--paper); }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 var(--t-m)/1.45 var(--font-text);
+  -webkit-text-size-adjust: 100%;
+}
+.mono { font-family: var(--font-mono); }
+.nb { white-space: nowrap; }
+b { font-weight: 700; }
+h2 { font-size: var(--t-m); font-weight: 700; margin: 0 0 var(--s2); }
+.hint { font-weight: 400; color: var(--ink-2); font-size: var(--t-s); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* Masthead: a datasheet's top line. Product on the left, the setup it describes on the right. */
+.masthead {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--s1) var(--s5);
+  align-items: baseline;
+  padding: var(--s4) var(--s6) var(--s3);
+  border-bottom: 2px solid var(--ink);
+}
+.masthead p { margin: 0; }
+.product { font-size: var(--t-l); }
+.setup { justify-self: end; text-align: right; font-size: var(--t-s); color: var(--ink-2); }
+.folder { grid-column: 1 / -1; font-size: var(--t-s); color: var(--ink-2); }
+
+.sheet {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas:
+    "notice notice"
+    "controls controls"
+    "timing timing"
+    "titleblock titleblock"
+    "console listing"
+    "runs runs";
+  gap: var(--s5) var(--s6);
+  padding: var(--s5) var(--s6) var(--s7);
+  max-width: 1440px;
+}
+.notice { grid-area: notice; margin: 0; padding: var(--s3) var(--s4); border: 1px solid var(--fault); color: var(--fault); }
+.controls { grid-area: controls; }
+.timing { grid-area: timing; }
+.titleblock { grid-area: titleblock; }
+.console { grid-area: console; min-width: 0; }
+.listing { grid-area: listing; min-width: 0; }
+.runs { grid-area: runs; min-width: 0; }
+
+/* Controls */
+.controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 2fr) 104px auto;
+  gap: var(--s3) var(--s4);
+  align-items: end;
+}
+.field { display: grid; gap: var(--s1); min-width: 0; }
+label { font-size: var(--t-s); font-weight: 700; }
+input, select, button { font: inherit; color: inherit; border-radius: var(--radius); }
+input, select {
+  height: var(--control-h);
+  width: 100%;
+  min-width: 0;
+  padding: 0 var(--s3);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  background: var(--paper);
+  border: 1px solid var(--ink-2);
+}
+select { appearance: none; padding-right: var(--s6);
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink) 50%), linear-gradient(135deg, var(--ink) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+.actions { display: flex; gap: var(--s2); }
+button {
+  height: var(--control-h);
+  padding: 0 var(--s5);
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+button.run { background: var(--tape); border-color: var(--tape-edge); }
+button.run:hover { background: var(--tape-press); }
+button:disabled { cursor: default; color: var(--ink-2); background: var(--paper-2); border-color: var(--rule); }
+.status { grid-column: 1 / -1; margin: 0; min-height: 1.45em; }
+.status.fault { color: var(--fault); }
+
+/* Figure: the signature. A ruled frame like a datasheet figure. */
+.timing { margin: 0; border: var(--frame); padding: var(--s3) var(--s4) var(--s2); }
+.timing figcaption { font-size: var(--t-s); margin-bottom: var(--s2); }
+#diagram { display: block; width: 100%; height: auto; overflow: visible; }
+#diagram text { font-family: var(--font-text); fill: var(--ink); }
+#diagram .ruler-text { font-size: 11px; fill: var(--ink-2); font-family: var(--font-mono); }
+#diagram .grid { stroke: var(--rule); stroke-width: 1; }
+#diagram .lane-name { font-size: 13px; font-weight: 700; }
+#diagram .lane-sub { font-size: 11px; fill: var(--ink-2); }
+#diagram .idle { stroke: var(--ink-2); stroke-width: 1.25; fill: none; }
+#diagram .trace { stroke: var(--ink); stroke-width: 1.75; fill: none; stroke-linejoin: miter; }
+#diagram .high { fill: var(--tape); }
+#diagram .high.fault { fill: none; }
+#diagram .trace.fault { stroke: var(--fault); }
+#diagram .secs { font-family: var(--font-mono); font-size: 12px; font-weight: 700; }
+#diagram .mark { font-size: 11px; fill: var(--ink-2); }
+#diagram .dim { stroke: var(--ink); stroke-width: 1; fill: none; }
+#diagram .dim-head { fill: var(--ink); }
+#diagram .dim-text { font-family: var(--font-mono); font-size: 12px; }
+#diagram .mark-line { stroke: var(--ink-2); stroke-width: 1; stroke-dasharray: 2 2; }
+#diagram .exit-mark { font-family: var(--font-mono); font-size: 12px; font-weight: 700; }
+#diagram .fault-text { fill: var(--fault); }
+
+/* Title block: a drawing's title block, under its figure */
+.titleblock dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(150px, auto) minmax(0, 1.8fr) minmax(0, 1.6fr) minmax(0, 0.8fr) minmax(0, 0.8fr) minmax(0, 0.5fr);
+  border: var(--frame);
+}
+.titleblock dl > div { padding: var(--s2) var(--s3); border-left: var(--hair); min-width: 0; }
+.titleblock dl > div:first-child { border-left: 0; }
+.titleblock dt { font-size: var(--t-s); color: var(--ink-2); }
+.titleblock dd { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.tb-exit dd { font-size: var(--t-exit); line-height: 1; font-weight: 700; letter-spacing: -0.02em; }
+.tb-exit dd.pending { font-size: var(--t-l); font-weight: 400; color: var(--ink-2); letter-spacing: 0; line-height: 1.6; }
+.tb-exit dd.why { font-size: var(--t-s); color: var(--fault); margin-top: var(--s1); }
+
+/* Console and listing: printed in ink on the paper, between rules */
+pre, ol#source {
+  margin: 0;
+  font-size: var(--code);
+  line-height: 1.5;
+  border-top: var(--frame);
+  border-bottom: var(--hair);
+  max-height: 420px;
+  overflow: auto;
+}
+pre { padding: var(--s2) 0; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 8em; }
+pre .ln { display: block; }
+pre .tag { color: var(--ink-2); display: inline-block; min-width: 11ch; }
+pre .cmd { color: var(--ink-2); }
+pre .empty { color: var(--ink-2); font-family: var(--font-text); }
+ol#source { list-style: none; padding: var(--s2) 0; counter-reset: line; white-space: pre; }
+ol#source li { counter-increment: line; padding-left: 5ch; position: relative; min-height: 1.5em; }
+ol#source li::before { content: counter(line); position: absolute; left: 0; width: 3.5ch; text-align: right; color: var(--ink-2); }
+
+/* Runs: a revision-history table */
+.table-wrap { overflow-x: auto; border-top: var(--frame); }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th { text-align: left; font-size: var(--t-s); color: var(--ink-2); font-weight: 400; padding: var(--s2) var(--s3) var(--s2) 0; border-bottom: var(--hair); white-space: nowrap; }
+td { padding: var(--s2) var(--s3) var(--s2) 0; border-bottom: var(--hair); font-family: var(--font-mono); vertical-align: top; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr.empty td { font-family: var(--font-text); color: var(--ink-2); }
+tr[aria-current="true"] td { background: var(--paper-2); }
+td button { height: auto; padding: 0 var(--s2); font-family: var(--font-mono); font-weight: 400; border-color: var(--rule); }
+
+@media (max-width: 860px) {
+  .masthead { grid-template-columns: 1fr; padding: var(--s3) var(--s4); }
+  .setup { justify-self: start; text-align: left; }
+  .sheet {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "notice" "controls" "timing" "titleblock" "console" "listing" "runs";
+    padding: var(--s4) var(--s4) var(--s6);
+    gap: var(--s5);
+  }
+  .controls { grid-template-columns: 96px minmax(0, 1fr); }
+  .file-field, .args-field { grid-column: 1 / -1; }
+  .actions { justify-content: stretch; }
+  .actions button { flex: 1; }
+  .timing { padding: var(--s2) var(--s3) var(--s1); }
+  .titleblock dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .titleblock dl > div { border-left: var(--hair); border-top: var(--hair); }
+  .titleblock .tb-exit, .titleblock .tb-prog, .titleblock .tb-args { grid-column: 1 / -1; border-left: 0; }
+  .titleblock .tb-exit { border-top: 0; }
+  .titleblock .tb-total { border-left: 0; }
+}

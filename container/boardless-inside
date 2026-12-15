@@ -13,7 +13,7 @@ START_MARK='@@boardless start@@'
 EXIT_MARK='@@boardless exit='
 
 say() { printf '\033[2m[boardless]\033[0m %s\n' "$*" >&2; }
-die() { printf '\033[31m[boardless]\033[0m %s\n' "$*" >&2; exit "${2:-1}"; }
+die() { printf '\033[31m[boardless]\033[0m %s\n' "$1" >&2; exit "${2:-1}"; }
 now() { date +%s.%N; }
 since() { awk -v a="$1" -v b="$(now)" 'BEGIN{printf "%.1f", b-a}'; }
 

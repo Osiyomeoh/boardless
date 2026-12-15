@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>boardless run sheet</title>
+<link rel="stylesheet" href="/sheet.css">
+<script src="/sheet.js" defer></script>
+</head>
+<body>
+<header class="masthead">
+  <p class="product"><b>boardless</b> run sheet</p>
+  <p class="setup" id="setup">QNX SDP 8.0 · x86_64 target in QEMU · qcc -Vgcc_ntox86_64</p>
+  <p class="folder">Folder <span id="folder" class="mono">…</span> · <span id="today"></span></p>
+</header>
+
+<main class="sheet">
+  <p class="notice" id="notice" role="alert" hidden></p>
+
+  <form class="controls" id="controls" aria-label="Run a program">
+    <div class="field file-field">
+      <label for="file">Program</label>
+      <select id="file" class="mono"></select>
+    </div>
+    <div class="field args-field">
+      <label for="args">Arguments <span class="hint">split like a shell</span></label>
+      <input id="args" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="field timeout-field">
+      <label for="timeout">Timeout, s</label>
+      <input id="timeout" class="mono" type="number" inputmode="numeric" min="10" max="3600" step="1" value="300">
+    </div>
+    <div class="actions">
+      <button id="run" class="run" type="submit">Run on QNX 8.0</button>
+      <button id="stop" class="stop" type="button" hidden>Stop</button>
+    </div>
+    <p class="status" id="status" aria-live="polite">Pick a program and run it. Each run builds it with qcc, makes a fresh QNX disk image and boots it in QEMU.</p>
+  </form>
+
+  <figure class="timing" id="timing">
+    <figcaption><b>Figure <span id="fig-no">1</span>.</b> <span id="fig-title">Where the time goes in a run</span></figcaption>
+    <svg id="diagram" role="img" aria-labelledby="diagram-desc" focusable="false"></svg>
+    <p class="sr" id="diagram-desc">No run yet.</p>
+  </figure>
+
+  <section class="titleblock" aria-labelledby="tb-h">
+    <h2 class="sr" id="tb-h">Result</h2>
+    <dl>
+      <div class="tb-exit"><dt>Exit code</dt><dd id="tb-exit" class="mono pending">no run yet</dd><dd id="tb-why" class="why"></dd></div>
+      <div class="tb-prog"><dt>Program</dt><dd id="tb-prog" class="mono">–</dd></div>
+      <div class="tb-args"><dt>Arguments</dt><dd id="tb-args" class="mono">–</dd></div>
+      <div class="tb-total"><dt>Total</dt><dd id="tb-total" class="mono">–</dd></div>
+      <div class="tb-when"><dt>Started</dt><dd id="tb-when" class="mono">–</dd></div>
+      <div class="tb-fig"><dt>Run</dt><dd id="tb-fig" class="mono">–</dd></div>
+    </dl>
+  </section>
+
+  <section class="console" aria-labelledby="console-h">
+    <h2 id="console-h">Serial console <span class="hint">what the program printed on QNX, and qcc's messages</span></h2>
+    <pre id="console" class="mono" tabindex="0"></pre>
+  </section>
+
+  <section class="listing" aria-labelledby="listing-h">
+    <h2 id="listing-h"><span id="listing-name" class="mono">Source</span> <span class="hint">read from disk on every run; edit it in your own editor</span></h2>
+    <ol id="source" class="mono" tabindex="0"></ol>
+  </section>
+
+  <section class="runs" aria-labelledby="runs-h">
+    <h2 id="runs-h">Runs since this page opened</h2>
+    <div class="table-wrap" tabindex="0">
+      <table>
+        <thead><tr><th scope="col">Run</th><th scope="col">Program</th><th scope="col">Arguments</th><th scope="col" class="num">qcc</th><th scope="col" class="num">mkqnximage</th><th scope="col" class="num">QEMU + program</th><th scope="col" class="num">Exit</th></tr></thead>
+        <tbody id="runs"><tr class="empty"><td colspan="7">None yet.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+</body>
+</html>
