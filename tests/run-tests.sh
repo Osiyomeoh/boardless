@@ -1,0 +1,107 @@
+#!/bin/bash
+# Unit tests for boardless's host and container scripts. No Docker, QNX SDP or licence needed.
+# shellcheck disable=SC2016,SC2034,SC1091  # check() evals its single-quoted conditions on purpose
+#   tests/run-tests.sh
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+pass=0 fail=0
+ok()  { pass=$((pass+1)); printf '  ok    %s\n' "$1"; }
+bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '        %s\n' "$2"; }
+check() { if eval "$2"; then ok "$1"; else bad "$1" "$2"; fi; }
+
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+
+echo "host: boardless"
+# shellcheck source=../boardless
+BOARDLESS_HOME="$TMP/home" source ./boardless; set +eu
+mac="$(gen_mac)"; mid="$(gen_machine_id)"
+check "MAC is locally administered unicast 02:xx:xx:xx:xx:xx" '[[ "$mac" =~ ^02(:[0-9a-f]{2}){5}$ ]]'
+check "machine-id is 32 hex characters" '[[ "$mid" =~ ^[0-9a-f]{32}$ ]]'
+check "two MACs differ" '[ "$(gen_mac)" != "$(gen_mac)" ]'
+ensure_identity; first="$(cat "$TMP/home/mac")"; ensure_identity
+check "identity is created once and then kept (node-locked licence)" '[ "$(cat "$TMP/home/mac")" = "$first" ] && [ -s "$TMP/home/machine-id" ]'
+out="$(./boardless run /etc/passwd 2>&1)"; rc=$?
+check "run refuses absolute source paths (exit 2)" '[ $rc = 2 ] && [[ "$out" == *"relative to this directory"* ]]'
+out="$(./boardless run ../x.c 2>&1)"; rc=$?
+check "run refuses paths outside the current directory (exit 2)" '[ $rc = 2 ]'
+check "unknown command prints usage and exits 2" './boardless frobnicate >/dev/null 2>&1; [ $? = 2 ]'
+check "help shows the run command" './boardless --help | grep -q "boardless run"'
+unset DOCKER_CLI_HINTS
+# shellcheck disable=SC2317  # the stub is called through dock
+docker() { printf '%s\n' "${DOCKER_CLI_HINTS-unset}"; }
+hints="$(dock -- true 2>/dev/null)"; unset -f docker
+check "docker runs with its CLI hints off (no 'What's next' advert after a non-zero exit)" '[ "$hints" = false ]'
+
+echo "container: boardless-inside"
+# shellcheck source=../container/boardless-inside
+source ./container/boardless-inside; set +eu
+
+# QNX Software Center writes its whole command line to ~/.qnx/swupdate/.metadata/.log. Found Dec 15: the
+# Gate 0 runs left the myQNX password there in plain text, 22 times. This stub logs the same way.
+H="$TMP/setup"; mkdir -p "$H/qsc"
+cat > "$H/qsc/qnxsoftwarecenter_clt" <<'STUB'
+#!/bin/bash
+mkdir -p "$HOME/.qnx/swupdate/.metadata"
+printf '!SESSION\nCommand-line arguments:  -os linux -ws gtk -arch x86_64 %s\n' "$*" >> "$HOME/.qnx/swupdate/.metadata/.log"
+printf 'INFO args: %s\n' "$*" >> "$HOME/.qnx/swupdate/qnxsoftwarecenter-0.log"
+case " $* " in *" -$STUB_FAIL "*) exit 1 ;; esac
+case " $* " in *" -installBaseline "*) mkdir -p "$H/qnx800" && touch "$H/qnx800/qnxsdp-env.sh" ;; esac
+STUB
+chmod +x "$H/qsc/qnxsoftwarecenter_clt"
+login=$'me@example.com\nPw9-zebra lantern\nKEY-7Q4X-TEST\n'
+setup_in() { (set -e; export HOME="$H" H STUB_FAIL="${1:-none}"; SDP="$H/qnx800" QSC_DIR="$H/qsc" QSC_LOGS="$H/.qnx/swupdate"; cmd_setup) <<<"$login" >/dev/null 2>&1; }
+leaked() { grep -rqE 'zebra|lantern|7Q4X' "$H/.qnx"; }
+setup_in; rc=$?
+check "setup installs with a stub Software Center" '[ $rc = 0 ] && [ -f "$H/qnx800/qnxsdp-env.sh" ]'
+check "setup leaves no password or licence key in Software Center's logs" '! leaked && grep -qF -- "-myqnx.password *** -syncLicenseKeys" "$H/.qnx/swupdate/.metadata/.log"'
+mv "$H" "$TMP/setup-ok"; mkdir -p "$H"; cp -R "$TMP/setup-ok/qsc" "$H/"
+setup_in mirror; rc=$?
+check "setup redacts the logs when Software Center fails too" '[ $rc != 0 ] && grep -q -- "-mirror" "$H/.qnx/swupdate/.metadata/.log" && ! leaked'
+mkdir -p "$TMP/old/.metadata"
+printf 'Command-line arguments:  -myqnx.user a@b.c -myqnx.password OldSecret1 -addLicenseKey ABCD-EFGH -mirror\n' > "$TMP/old/.metadata/.log"
+printf -- '-myqnx.password OldSecret1\n' > "$TMP/old/state.bin"
+scrub_logs "$TMP/old"
+check "scrub_logs redacts a password an earlier run left behind" '! grep -q "OldSecret1\|ABCD-EFGH" "$TMP/old/.metadata/.log" && grep -qF -- "-myqnx.password *** -addLicenseKey *** -mirror" "$TMP/old/.metadata/.log"'
+check "scrub_logs leaves files that are not logs alone" 'grep -q OldSecret1 "$TMP/old/state.bin"'
+
+args=("plain" "two words" "it's" '$HOME' "a;b")
+q=""; for a in "${args[@]}"; do q+=" $(shell_quote "$a")"; done
+back="$(sh -c "for x in $q; do printf '%s|' \"\$x\"; done")"
+check "shell_quote round-trips spaces, quotes, \$ and ;" '[ "$back" = "plain|two words|it'"'"'s|\$HOME|a;b|" ]'
+
+write_snippets "$TMP/w" /home/qnx/.boardless/run/app app -s "2,10,2,10" "x y"
+df="$(cat "$TMP/w/local/snippets/data_files.custom")"
+ps="$(cat "$TMP/w/local/snippets/post_start.custom")"
+check "data_files.custom puts the binary at /data/<name>, mode 755" '[ "$df" = "[uid=0 gid=0 perms=755] app=/home/qnx/.boardless/run/app" ]'
+check "post_start.custom runs it with quoted args" 'grep -qxF "/data/app '"'"'-s'"'"' '"'"'2,10,2,10'"'"' '"'"'x y'"'"' </dev/null" <<<"$ps"'
+check "post_start.custom prints start and exit markers" 'grep -qxF "echo \"@@boardless start@@\"" <<<"$ps" && grep -qxF "echo \"@@boardless exit=\$?@@\"" <<<"$ps"'
+# Found by the first outside-programs run: the target boots with cwd / (read-only), and stdin is the serial
+# console, which nothing ever types into, so a program that reads stdin waited for the timeout.
+check "post_start.custom runs the program in a new writable directory on /data" 'grep -qF "mkdir -p /data/var/tmp/boardless" <<<"$ps" && grep -qF "cd /data/var/tmp/boardless" <<<"$ps"'
+check "post_start.custom gives the program an empty stdin" 'grep -qE "^/data/app .*</dev/null$" <<<"$ps"'
+check "the program line comes after the cd and before the exit marker" '[ "$(grep -n "cd /data/var/tmp/boardless" <<<"$ps" | cut -d: -f1)" -lt "$(grep -n "^/data/app" <<<"$ps" | cut -d: -f1)" ] && [ "$(grep -n "^/data/app" <<<"$ps" | cut -d: -f1)" -lt "$(grep -n "boardless exit=" <<<"$ps" | cut -d: -f1)" ]'
+
+out="$( (cmd_run x.c -- ok --start-strip) 2>&1)"; rc=$?
+check "refuses an argument mkqnximage would strip (exit 2)" '[ $rc = 2 ] && [[ "$out" == *"not supported"* ]]'
+out="$( (cmd_run x.c -- "two"$'\n'"lines") 2>&1)"; rc=$?
+check "refuses an argument with a newline (exit 2)" '[ $rc = 2 ] && [[ "$out" == *"not supported"* ]]'
+check "accepts ordinary awkward arguments" 'check_args "7//2" "a/*b*/c" "\$HOME" "it'"'"'s" "%d|%s" 2>/dev/null'
+
+# Real QNX console captured from `boardless run examples/power-cut/power-cut.c -- -s 2,10,2,10 -t 2`
+out="$(read_console "$TMP/log1" 0 < tests/fixtures/console-power-cut-exit1.log 3>"$TMP/code1")"; rc=$?
+check "reads exit code 1 from a real QNX console" '[ $rc = 0 ] && [ "$(cat "$TMP/code1")" = 1 ]'
+check "prints only the program output by default" '[ "$(head -1 <<<"$out")" = "power-cut on QNX: supply 2,10,2,10 (ON,OFF,... hours from 00:00), 1200 Wh usable, tick 2 ms" ] && ! grep -q "Starting" <<<"$out"'
+check "prints the program last line" '[ "$(tail -1 <<<"$out")" = "lowest charge 0%; 333 min without power after the battery ran flat" ]'
+check "copies the whole console to the log" '[ "$(wc -l < "$TMP/log1")" -eq 49 ]'
+out="$(read_console "$TMP/log2" 1 < tests/fixtures/console-power-cut-exit1.log 3>"$TMP/code2")"
+check "verbose mode shows the boot log too" 'grep -q "Starting Networking" <<<"$out"'
+
+# Gate 0 console: QNX booted but there are no boardless markers (as when a program hangs or the VM dies)
+read_console "$TMP/log3" 0 < tests/fixtures/console-hello-gate0.log 3>"$TMP/code3" >/dev/null; rc=$?
+check "no exit marker: returns 1 and reports no code" '[ $rc = 1 ] && [ ! -s "$TMP/code3" ]'
+printf 'boot\r\n@@boardless start@@\r\nhi\r\n@@boardless exit=42@@\r\n' | read_console "$TMP/log4" 0 3>"$TMP/code4" >"$TMP/out4"
+check "handles CRLF serial output and multi-digit codes" '[ "$(cat "$TMP/code4")" = 42 ] && [ "$(cat "$TMP/out4")" = hi ]'
+
+echo
+echo "$pass passed, $fail failed"
+[ "$fail" = 0 ]

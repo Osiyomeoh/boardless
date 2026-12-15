@@ -1,0 +1,125 @@
+#!/bin/bash
+# boardless: QNX SDP 8.0 on an Apple Silicon Mac. Build C for QNX 8.0 and run it on a QEMU target, in one command.
+#
+#   boardless setup <qnx-setup-...-linux.run>   one time: x86_64 container, your licence, SDP 8.0
+#   boardless run [-v] [-t secs] [-Idir -Dx -lfoo] file.c [more.c...] [-- args]
+#                                             build, boot QNX 8.0, run it, exit with its exit code
+#   boardless shell                              a shell with the SDP environment (qcc, mkqnximage, ...)
+#   boardless doctor                             check the host, container and SDP
+#
+# Works with macOS's bash 3.2. Licence: MIT.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+QH="${BOARDLESS_HOME:-$HOME/.boardless}"
+# Optional overrides in $QH/config (shell syntax): VOLUME=..., IMAGE=...
+# shellcheck disable=SC1091
+[ -f "$QH/config" ] && . "$QH/config"
+VOLUME="${VOLUME:-boardless-home}"
+IMAGE="${IMAGE:-boardless:24.04}"
+
+say() { printf '\033[2m[boardless]\033[0m %s\n' "$*" >&2; }
+die() { printf '\033[31m[boardless]\033[0m %s\n' "$*" >&2; exit "${2:-1}"; }
+
+# A locally administered unicast MAC (02:xx:...) and a 32-hex machine-id. The SDP licence activation is
+# node-locked, so both stay fixed across container runs. Keep $QH; deleting it means activating again.
+gen_mac() { printf '02:%s\n' "$(od -An -N5 -tx1 /dev/urandom | tr -s ' ' ':' | sed 's/^://; s/:$//')"; }
+gen_machine_id() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; echo; }
+
+ensure_identity() {
+    mkdir -p "$QH"
+    [ -s "$QH/mac" ] || gen_mac > "$QH/mac"
+    [ -s "$QH/machine-id" ] || gen_machine_id > "$QH/machine-id"
+}
+
+# dock [extra docker args...] -- <command...>
+dock() {
+    local extra=()
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do extra+=("$1"); shift; done
+    shift
+    local tty=(-i); [ -t 0 ] && [ -t 1 ] && tty=(-it)
+    # A program's non-zero exit is a normal result here, so turn off Docker's "What's next" advert after it
+    # (DOCKER_CLI_HINTS, read by docker/cli's cli/hints/hints.go). A value you set yourself wins.
+    DOCKER_CLI_HINTS="${DOCKER_CLI_HINTS:-false}" \
+    docker run "${tty[@]}" --rm --platform linux/amd64 --hostname boardless \
+        --mac-address "$(cat "$QH/mac")" \
+        -v "$QH/machine-id:/etc/machine-id:ro" \
+        -v "$VOLUME:/home/qnx" \
+        -v "$ROOT/container:/opt/boardless:ro" \
+        -v "$PWD:/src" -w /src \
+        ${extra[@]+"${extra[@]}"} \
+        "$IMAGE" "$@" 2> >(grep -v "requested image's platform" >&2)
+}
+
+need_docker() {
+    command -v docker >/dev/null || die "Docker not found. Install Docker Desktop, then turn on 'Use Rosetta for x86_64/amd64 emulation' in Settings > General."
+    docker info >/dev/null 2>&1 || die "Docker is not running. Start Docker Desktop and try again."
+}
+
+need_image() {
+    docker image inspect "$IMAGE" >/dev/null 2>&1 || die "No $IMAGE image yet. Run: boardless setup <installer.run>"
+}
+
+cmd_setup() {
+    need_docker
+    [ "$(uname -m)" = arm64 ] || say "This host is $(uname -m), not arm64. boardless should still work; it was built for Apple Silicon."
+    local installer="${1:-}"
+    ensure_identity
+    say "building the x86_64 Linux container ($IMAGE)"
+    docker build --platform linux/amd64 -t "$IMAGE" "$ROOT/container" | tail -3
+    docker volume create "$VOLUME" >/dev/null
+    local mount=()
+    if [ -n "$installer" ]; then
+        [ -f "$installer" ] || die "installer not found: $installer"
+        local dir; dir="$(cd "$(dirname "$installer")" && pwd)"
+        mount=(-v "$dir:/installer:ro")
+        installer="/installer/$(basename "$installer")"
+    fi
+    dock ${mount[@]+"${mount[@]}"} -- bash /opt/boardless/boardless-inside setup "$installer"
+    say "done. Try: boardless run examples/hello/hello.c"
+}
+
+cmd_run() {
+    # Source files are passed relative to the current directory, which is mounted at /src.
+    local a
+    for a in "$@"; do
+        [ "$a" = "--" ] && break
+        case "$a" in
+            /*|../*|*/../*) die "give source files relative to this directory and inside it: $a" 2 ;;
+        esac
+    done
+    need_docker; need_image; ensure_identity
+    dock -- bash /opt/boardless/boardless-inside run "$@"
+}
+
+cmd_shell() {
+    need_docker; need_image; ensure_identity
+    dock -- bash --rcfile <(printf '%s\n' '[ -f ~/qnx800/qnxsdp-env.sh ] && source ~/qnx800/qnxsdp-env.sh >/dev/null' 'PS1="boardless:\w$ "') -i
+}
+
+cmd_doctor() {
+    echo "mac:      $(sw_vers -productVersion 2>/dev/null || uname -sr), $(uname -m)"
+    echo "disk:     $(df -h "$HOME" | awk 'NR==2{print $4" free"}')"
+    if ! command -v docker >/dev/null; then echo "docker:   not installed"; return 1; fi
+    if ! docker info >/dev/null 2>&1; then echo "docker:   not running"; return 1; fi
+    echo "docker:   $(docker version --format '{{.Server.Version}}' 2>/dev/null)"
+    echo "image:    $(docker image inspect "$IMAGE" >/dev/null 2>&1 && echo "$IMAGE" || echo "missing (run boardless setup)")"
+    echo "identity: $([ -s "$QH/mac" ] && echo "MAC $(cat "$QH/mac"), machine-id pinned in $QH" || echo "not created yet")"
+    docker image inspect "$IMAGE" >/dev/null 2>&1 && dock -- bash /opt/boardless/boardless-inside doctor
+}
+
+usage() { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; }
+
+main() {
+    local c="${1:-}"; shift || true
+    case "$c" in
+        setup) cmd_setup "$@" ;;
+        run) cmd_run "$@" ;;
+        shell) cmd_shell ;;
+        doctor) cmd_doctor ;;
+        ""|-h|--help|help) usage ;;
+        *) usage; exit 2 ;;
+    esac
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi

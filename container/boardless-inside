@@ -1,0 +1,246 @@
+#!/bin/bash
+# Runs inside the x86_64 container. The host-side `boardless` script calls it; you don't need to.
+#
+#   boardless-inside setup <installer.run>     install QNX Software Center, licence and SDP 8.0 (interactive)
+#   boardless-inside run [opts] <file.c>... [-- args]   build with qcc, make a QEMU image, boot, run, report exit code
+#   boardless-inside doctor                    print what is installed
+set -euo pipefail
+
+SDP="$HOME/qnx800"
+QSC_DIR="$HOME/qnxinstall/qnxsoftwarecenter"
+WORK="$HOME/.boardless/run"
+START_MARK='@@boardless start@@'
+EXIT_MARK='@@boardless exit='
+
+say() { printf '\033[2m[boardless]\033[0m %s\n' "$*" >&2; }
+die() { printf '\033[31m[boardless]\033[0m %s\n' "$*" >&2; exit "${2:-1}"; }
+now() { date +%s.%N; }
+since() { awk -v a="$1" -v b="$(now)" 'BEGIN{printf "%.1f", b-a}'; }
+
+# ---------- setup ----------
+
+# QNX Software Center's CLI takes the myQNX password only as an argument (its -help lists no other way), and it
+# writes its whole command line to ~/.qnx/swupdate/.metadata/.log. So setup redacts its logs after every call.
+QSC_LOGS="$HOME/.qnx/swupdate"
+QSC_SECRETS=()
+
+# scrub_stream [secret...]: copy stdin to stdout with each secret, and the value after a credential option,
+# replaced by ***. A secret reaches awk through the environment, not a command line.
+scrub_stream() {
+    if [ $# -eq 0 ]; then
+        sed -E 's/(-myqnx\.password|-proxy\.password|-addLicenseKey|-deployLicense)([[:space:]]+)[^[:space:]]+/\1\2***/g'
+        return
+    fi
+    local s="$1"; shift
+    if [ ${#s} -lt 4 ]; then scrub_stream "$@"; return; fi
+    SCRUB_S="$s" awk 'BEGIN { s = ENVIRON["SCRUB_S"]; n = length(s) }
+        { o = ""; l = $0; while ((i = index(l, s)) > 0) { o = o substr(l, 1, i - 1) "***"; l = substr(l, i + n) }; print o l }' |
+        scrub_stream "$@"
+}
+
+# scrub_logs <dir> [secret...]: redact the *.log files under <dir> in place. Other files are left alone.
+scrub_logs() {
+    local dir="$1" f t; shift
+    [ -d "$dir" ] || return 0
+    while IFS= read -r -d '' f; do
+        t="$(mktemp "$f.XXXXXX")" || return 1
+        if scrub_stream "$@" < "$f" > "$t" && ! cmp -s "$f" "$t"; then cat "$t" > "$f"; fi
+        rm -f "$t"
+    done < <(find "$dir" -type f -name '*.log' -print0)
+}
+
+# qsc <args...>: run Software Center's CLI, then redact its logs whatever it returned.
+qsc() {
+    local rc=0
+    ./qnxsoftwarecenter_clt "$@" || rc=$?
+    scrub_logs "$QSC_LOGS" ${QSC_SECRETS[@]+"${QSC_SECRETS[@]}"}
+    return "$rc"
+}
+
+cmd_setup() {
+    local installer="${1:-}"
+    if [ ! -x "$QSC_DIR/qnxsoftwarecenter_clt" ]; then
+        if [ -z "$installer" ] || [ ! -f "$installer" ]; then die "QNX Software Center installer not found: '$installer'"; fi
+        say "Unpacking QNX Software Center. Read its licence: press q at the end, then type y if you accept."
+        sh "$installer" --nox11 -- --target "$HOME/qnxinstall" --disable-auto-start
+    fi
+    [ -x "$QSC_DIR/qnxsoftwarecenter_clt" ] || die "QNX Software Center did not unpack to $QSC_DIR"
+    cd "$QSC_DIR"
+    scrub_logs "$QSC_LOGS"   # an earlier, interrupted run may have left a password there
+
+    if [ -f "$SDP/qnxsdp-env.sh" ]; then
+        say "SDP 8.0 already installed in $SDP. Nothing to do."
+        return 0
+    fi
+
+    say "Your myQNX login goes only to QNX Software Center. Its logs record it, so boardless replaces it there with ***."
+    local user pass key
+    read -rp  "myQNX email: " user
+    read -rsp "myQNX password (hidden): " pass; echo
+    read -rsp "Licence key from myQNX License Manager (hidden; Enter to skip): " key; echo
+    QSC_SECRETS=("$pass" "$key")
+    trap 'scrub_logs "$QSC_LOGS" "${QSC_SECRETS[@]}"; exit 130' INT TERM
+    local A=(-myqnx.user "$user" -myqnx.password "$pass")
+
+    # Order matters. Activation fails with "License key is not activated" unless the keys are synced first,
+    # then added, then activated, all before -installBaseline.
+    qsc "${A[@]}" -syncLicenseKeys
+    if [ -n "$key" ]; then
+        qsc "${A[@]}" -addLicenseKey "$key" || say "addLicenseKey reported an error; continuing (the key may already be added)"
+    fi
+    qsc "${A[@]}" -activateAll || say "activateAll reported an error; continuing"
+    qsc "${A[@]}" -mirror
+    qsc "${A[@]}" -installBaseline com.qnx.qnx800 -destination "$SDP"
+    trap - INT TERM
+    QSC_SECRETS=()
+    unset pass key A
+    [ -f "$SDP/qnxsdp-env.sh" ] || die "SDP install did not finish: $SDP/qnxsdp-env.sh is missing"
+    say "SDP 8.0 installed in $SDP"
+}
+
+# ---------- run ----------
+
+# shell_quote <arg>: single-quote one argument for the target's /bin/sh
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# The program's working directory on the target. / is the read-only boot image; /data is the writable
+# disk partition, and the disk image is rebuilt on every run, so this directory starts empty each time.
+RUN_DIR=/data/var/tmp/boardless
+
+# write_snippets <dir> <binary-path> <name> [args...]: the two mkqnximage snippets that put the
+# binary on /data and run it once at the end of boot, between markers. The host stops the VM after.
+write_snippets() {
+    local dir="$1" bin="$2" name="$3"; shift 3
+    local argline="" a
+    for a in "$@"; do argline+=" $(shell_quote "$a")"; done
+    mkdir -p "$dir/local/snippets"
+    printf '[uid=0 gid=0 perms=755] %s=%s\n' "$name" "$bin" > "$dir/local/snippets/data_files.custom"
+    # post_start.custom: names other than the ones in mkqnximage/inputs/ are silently ignored.
+    # stdin is /dev/null: nothing can type into the serial console, so a read would wait forever.
+    cat > "$dir/local/snippets/post_start.custom" <<EOF
+echo "$START_MARK"
+mkdir -p $RUN_DIR && cd $RUN_DIR || echo "[boardless] cannot use $RUN_DIR; running in \$(pwd)"
+/data/$name$argline </dev/null
+echo "$EXIT_MARK\$?@@"
+EOF
+}
+
+# check_args <args...>: mkqnximage passes post_start.custom through `cpp -traditional-cpp` and then
+# deletes every line from "--start-strip" to "--end-strip". Single-quoted arguments come through that
+# unchanged (tests/args-preprocess.sh), except these, which would cut or split the program's line.
+check_args() {
+    local a
+    for a in "$@"; do
+        case "$a" in
+            *--start-strip*|*--end-strip*|*$'\n'*)
+                printf '\033[31m[boardless]\033[0m %s\n' "argument not supported: newlines, --start-strip and --end-strip are removed by mkqnximage's preprocessor: $(printf '%q' "$a")" >&2
+                return 1 ;;
+        esac
+    done
+}
+
+# read_console <logfile> [verbose]: filter the serial console on stdin and copy all of it to <logfile>.
+# Prints the program's output (everything with verbose=1), writes the exit code to fd 3, and returns
+# as soon as the exit marker is seen. A bash read loop, because mawk buffers piped input in blocks
+# and would only see the marker once QEMU exits.
+read_console() {
+    local log="$1" verbose="${2:-0}" state=0 line code
+    : > "$log"
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        printf '%s\n' "$line" >> "$log"
+        case "$line" in
+            "$EXIT_MARK"*)
+                code="${line#"$EXIT_MARK"}"; code="${code%%@@*}"
+                printf '%s\n' "$code" >&3
+                return 0 ;;
+        esac
+        if [ "$state" = 0 ] && [[ "$line" == *"$START_MARK"* ]]; then state=1; continue; fi
+        if [ "$state" = 1 ] || [ "$verbose" = 1 ]; then printf '%s\n' "$line"; fi
+    done
+    return 1
+}
+
+cmd_run() {
+    local verbose=0 timeout=300 cpus=2 ram=1G
+    local srcs=() args=() cflags=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -v|--verbose) verbose=1 ;;
+            -t|--timeout) timeout="$2"; shift ;;
+            --cpus) cpus="$2"; shift ;;
+            --ram) ram="$2"; shift ;;
+            -I*|-D*|-U*|-l*|-L*|-std=*|-O*|-f*|-W*) cflags+=("$1") ;;
+            --) shift; args=("$@"); break ;;
+            -*) die "unknown option $1" 2 ;;
+            *) srcs+=("$1") ;;
+        esac
+        shift
+    done
+    [ ${#srcs[@]} -gt 0 ] || die "usage: boardless run [-v] [-t seconds] file.c [more.c...] [-- args]" 2
+    check_args ${args[@]+"${args[@]}"} || exit 2
+    [ -f "$SDP/qnxsdp-env.sh" ] || die "SDP 8.0 not installed. Run: boardless setup <installer.run>"
+    # shellcheck disable=SC1091
+    source "$SDP/qnxsdp-env.sh" >/dev/null
+
+    local name; name="$(basename "${srcs[0]}")"; name="${name%.*}"
+    mkdir -p "$WORK"
+    local t0; t0="$(now)"
+    say "qcc -Vgcc_ntox86_64 ${cflags[*]+${cflags[*]} }${srcs[*]}"
+    qcc -Vgcc_ntox86_64 -Wall -O2 ${cflags[@]+"${cflags[@]}"} -o "$WORK/$name" "${srcs[@]}" -lm || die "build failed" 2
+    say "built $name for QNX 8.0 x86_64 in $(since "$t0")s"
+
+    t0="$(now)"
+    write_snippets "$WORK" "$WORK/$name" "$name" "${args[@]+"${args[@]}"}"
+    (cd "$WORK" && mkqnximage --type=qemu --arch=x86_64 --ssh-ident=none --noprompt --graphics=no \
+        --clean > "$WORK/mkqnximage.log" 2>&1) || { tail -20 "$WORK/mkqnximage.log" >&2; die "mkqnximage failed (log: $WORK/mkqnximage.log)" 2; }
+    say "QEMU image ready in $(since "$t0")s"
+
+    t0="$(now)"
+    local accel="-cpu max"; [ -w /dev/kvm ] && accel="-enable-kvm -cpu host"
+    say "booting QNX 8.0 in QEMU (software emulation; about 20 s on an M1)"
+    local codefile="$WORK/exit-code"; rm -f "$codefile" "$WORK/console.log"
+    local fifo="$WORK/serial.fifo"; rm -f "$fifo"; mkfifo "$fifo"
+    # shellcheck disable=SC2086
+    timeout "$timeout" qemu-system-x86_64 -smp "$cpus" $accel -m "$ram" \
+        -drive file="$WORK/output/disk-qemu.vmdk",if=ide,id=drv0 -kernel "$WORK/output/ifs.bin" \
+        -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+        -object rng-random,filename=/dev/urandom,id=rng0 -device virtio-rng-pci,rng=rng0 \
+        -display none -monitor none -serial stdio </dev/null >"$fifo" 2>"$WORK/qemu.err" &
+    local qpid=$!
+    read_console "$WORK/console.log" "$verbose" <"$fifo" 3>"$codefile" || true
+    # The program has finished (or QEMU died or timed out): stop the VM.
+    kill "$qpid" 2>/dev/null || true
+    wait "$qpid" 2>/dev/null || true
+    rm -f "$fifo"
+
+    local code; code="$(cat "$codefile" 2>/dev/null || true)"
+    if [ -z "$code" ]; then
+        say "no exit marker within ${timeout}s; last console lines:"
+        tail -25 "$WORK/console.log" >&2
+        exit 124
+    fi
+    say "$name exited with $code (boot + run $(since "$t0")s; console: ~/.boardless/run/console.log)"
+    exit "$code"
+}
+
+cmd_doctor() {
+    echo "host:     $(uname -sm) (container)"
+    echo "sdp:      $([ -f "$SDP/qnxsdp-env.sh" ] && echo "installed at $SDP ($(du -sh "$SDP" 2>/dev/null | cut -f1))" || echo "not installed")"
+    echo "licence:  $([ -s "$HOME/.qnx/license/licenses" ] && echo "present" || echo "missing")"
+    echo "qcc:      $([ -x "$SDP/host/linux/x86_64/usr/bin/qcc" ] && echo ok || echo missing)"
+    echo "qemu:     $(qemu-system-x86_64 --version | head -1)"
+    echo "kvm:      $([ -w /dev/kvm ] && echo yes || echo "no (software emulation)")"
+}
+
+main() {
+    local c="${1:-}"; shift || true
+    case "$c" in
+        setup) cmd_setup "$@" ;;
+        run) cmd_run "$@" ;;
+        doctor) cmd_doctor ;;
+        *) die "usage: boardless-inside setup|run|doctor" 2 ;;
+    esac
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi

@@ -1,0 +1,49 @@
+
+non UEFI or UEFI+CSM boot
+ACPI table not found (0x4746434d)
+System behaves poorly without PCID support.
+overriding mask for controller 2, vector_base 0
+---> Starting slogger2
+---> Starting PCI Services
+---> Starting fsevmgr
+---> Starting devb
+# ---> Mounting file systems
+Path=0 - Intel 82371SB
+ target=0 lun=0     Direct-Access(0) -          QEMU HARDDISK    Rev: 2.5+
+Path=1 - Intel 82371SB
+ target=0 lun=0            CD-ROM(5) - QEMU     QEMU DVD-ROM     Rev: 2.5+
+---> Mounting file systems
+---> Starting Networking
+---> Starting sshd
+Memory fault (core dumped) 
+---> Starting misc
+@@boardless start@@
+power-cut on QNX: supply 2,10,2,10 (ON,OFF,... hours from 00:00), 1200 Wh usable, tick 2 ms
+ time  grid  load   battery  lasts
+00:02  on    120 W  100.0%   -
+01:00  on    120 W  100.0%   -
+02:00  OFF   120 W  100.0%   10.0 h
+03:00  OFF   120 W   90.0%   9.0 h
+04:00  OFF   120 W   80.0%   8.0 h
+05:00  OFF   120 W   70.0%   7.0 h
+06:00  OFF   120 W   60.0%   6.0 h
+07:00  OFF   120 W   50.0%   5.0 h
+08:00  OFF   120 W   40.0%   4.0 h
+09:00  OFF   120 W   30.0%   3.0 h
+10:00  OFF   120 W   20.0%   2.0 h
+11:00  OFF   120 W   10.0%   1.0 h
+12:00  on    120 W    0.0%   -
+13:00  on    120 W   25.0%   -
+14:00  OFF   120 W   50.0%   5.0 h
+15:00  OFF   120 W   40.0%   4.0 h
+16:00  OFF   120 W   30.0%   3.0 h
+17:00  OFF   120 W   20.0%   2.0 h
+18:00  OFF   250 W   10.0%   0.5 h
+19:00  OFF   250 W    0.0%   DARK
+20:00  OFF   250 W    0.0%   DARK
+21:00  OFF   250 W    0.0%   DARK
+22:00  OFF   250 W    0.0%   DARK
+23:00  OFF   120 W    0.0%   DARK
+24:00  on    120 W    0.0%   -
+lowest charge 0%; 333 min without power after the battery ran flat
+@@boardless exit=1@@
