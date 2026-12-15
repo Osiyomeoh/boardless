@@ -226,7 +226,8 @@ cmd_run() {
 }
 
 # cmd_explain: cmd_run, then, if the exit code isn't 0, send the source and the run's output to Claude and print
-# its answer. Exits with the program's exit code either way.
+# its answer. If Claude suggests other arguments, boardless-explain --check runs the program again with them (up to 3
+# tries) and says whether QNX gave exit 0. Exits with the first run's exit code either way.
 cmd_explain() {
     mkdir -p "$WORK"
     local log="$WORK/explain-run.log" code
@@ -236,7 +237,7 @@ cmd_explain() {
     code="${PIPESTATUS[0]}"
     set -e
     if [ "$code" -ne 0 ]; then
-        python3 /opt/boardless/boardless-explain --exit "$code" --log "$log" --run "$@" || true
+        python3 -I /opt/boardless/boardless-explain --check --exit "$code" --log "$log" --run "$@" || true
     fi
     exit "$code"
 }

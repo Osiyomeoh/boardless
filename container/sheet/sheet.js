@@ -361,12 +361,26 @@
     $("explain").hidden = !ask;
     $("explain-hint").hidden = !ask;
     $("explain").disabled = !!r.asking;
-    $("explain").textContent = r.asking ? "Claude is reading" : `Ask Claude about exit ${r.code}`;
-    $("explain-hint").textContent = `Sends ${r.file} and this run's console to Claude.`;
+    $("explain").textContent = r.asking ? "Claude is reading; QNX checks after" : `Ask Claude about exit ${r.code}`;
+    $("explain-hint").textContent = `Sends ${r.file} and this run's console to Claude, then runs the arguments Claude suggests on QNX, up to 3 tries.`;
     $("explain-answer").hidden = !r.answer && !r.answerError;
-    $("explain-by").textContent = r.answer ? `${r.answer.by}. Check it against the source and the console.` : "";
-    $("explain-text").textContent = r.answer ? r.answer.text : r.answerError || "";
+    $("explain-by").textContent = r.answer ? `${r.answer.by}. The "on QNX" lines are what QNX did; the rest is Claude's reading.` : "";
+    answerText($("explain-text"), r.answer ? r.answer.text : r.answerError || "");
     $("explain-text").classList.toggle("fault", !r.answer);
+  }
+
+  // boardless's own lines about the checks start like this; boardless-explain marks any line of Claude's that does.
+  const QNX_SAID = /^(Checked on QNX|Confirmed on QNX|Not confirmed|Nothing to check on QNX|Nothing checked on QNX|Suggested arguments|Suggested: no arguments)/;
+
+  function answerText(p, text) {
+    const frag = document.createDocumentFragment();
+    text.split("\n").forEach((line, i) => {
+      if (i) frag.append("\n");
+      if (!QNX_SAID.test(line)) return frag.append(line);
+      const cls = line.startsWith("Confirmed") ? "qnx-said ok" : line.startsWith("Not confirmed") ? "qnx-said no" : "qnx-said";
+      frag.append(el(null, "span", { class: cls }, line));
+    });
+    p.replaceChildren(frag);
   }
 
   async function explain() {
@@ -374,7 +388,7 @@
     if (!r || r.asking || live) return;
     r.asking = true;
     r.answerError = "";
-    status(`Claude is reading ${r.file} and the console of run ${r.n}.`);
+    status(`Claude is reading ${r.file} and the console of run ${r.n}. Each check on QNX takes about a minute.`);
     renderExplain();
     try {
       const resp = await fetch("/api/explain", { method: "POST", headers: headers(true), body: "{}" });

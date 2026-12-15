@@ -42,6 +42,7 @@ class Fake:
         self.requests = []
         self.status = 200
         self.reply = OK_REPLY
+        self.replies = []  # answered in turn first, then `reply`
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -52,7 +53,7 @@ class Fake:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n))
                 fake.requests.append({"path": self.path, "headers": dict(self.headers), "body": body})
-                data = json.dumps(fake.reply).encode()
+                data = json.dumps(fake.replies.pop(0) if fake.replies else fake.reply).encode()
                 self.send_response(fake.status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
@@ -82,14 +83,14 @@ class ExplainTest(unittest.TestCase):
     def tearDown(self):
         self.fake.close()
 
-    def run_explain(self, env, run_args=None, code="1", log=None):
+    def run_explain(self, env, run_args=None, code="1", log=None, check=False):
         e = {k: v for k, v in os.environ.items()
              if k not in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION", "ANTHROPIC_API_KEY",
                           "BOARDLESS_MODEL", "BOARDLESS_EXPLAIN_BASE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
                           "AWS_SESSION_TOKEN", "AWS_PROFILE")}
         e["BOARDLESS_EXPLAIN_BASE"] = self.fake.base
         e.update(env)
-        argv = [sys.executable, "-I", EXPLAIN, "--exit", code, "--log", "-", "--run"]
+        argv = [sys.executable, "-I", EXPLAIN] + (["--check"] if check else []) + ["--exit", code, "--log", "-", "--run"]
         argv += run_args if run_args is not None else ["-t", "300", "./" + self.src, "--", "-t", "4"]
         p = subprocess.run(argv, input=self.log if log is None else log, capture_output=True, text=True,
                            cwd=self.dir, env=e, timeout=60)
@@ -293,6 +294,101 @@ class ExplainTest(unittest.TestCase):
         p = self.run_explain(self.bedrock(), run_args=["../../etc/passwd.c"])
         self.assertEqual(p.returncode, 2)
         self.assertEqual(self.fake.requests, [])
+
+    # --check: boardless reruns the arguments on Claude's TRY line on QNX (a stub runner here) and asks again.
+
+    def answer(self, text):
+        return dict(OK_REPLY, content=[{"type": "thinking", "thinking": "", "signature": "sig"},
+                                       {"type": "text", "text": text}])
+
+    def stub_runner(self, codes):
+        """A stand-in for `boardless-inside run`: records its arguments, prints a line, exits with the next code."""
+        calls, script = os.path.join(self.dir, "calls.json"), os.path.join(self.dir, "stub-runner.py")
+        with open(script, "w") as f:
+            f.write("import json, os, sys\n"
+                    f"calls, codes = {calls!r}, {codes!r}\n"
+                    "seen = json.load(open(calls)) if os.path.exists(calls) else []\n"
+                    "seen.append(sys.argv[1:]); json.dump(seen, open(calls, 'w'))\n"
+                    "code = codes[len(seen) - 1]\n"
+                    "print(f'hour 22: stub run {len(seen)}, cwd {os.path.basename(os.getcwd())}')\n"
+                    "print(f'[boardless] power-cut exited with {code} (boot + run 1.0s; console: x)', file=sys.stderr)\n"
+                    "sys.exit(code)\n")
+        self.calls = calls
+        return {"BOARDLESS_RUNNER": f"{sys.executable} -I {script}"}
+
+    def runner_calls(self):
+        return json.load(open(self.calls)) if os.path.exists(self.calls) else []
+
+    RUN = ["-t", "300", "./power-cut/power-cut.c", "--", "-s", "2,10,2,10", "-t", "2"]
+
+    def test_check_reruns_claudes_arguments_until_exit_0(self):
+        self.fake.replies = [self.answer("The battery ran flat (line 3).\nTRY: -s 6,4,6,8 -t 2"),
+                             self.answer("Still dark from 22:00.\nTRY: -s '6,4,3,5,2,4' -t 2")]
+        p = self.run_explain({**self.bedrock(), **self.stub_runner([1, 0])}, run_args=self.RUN, check=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.runner_calls(), [
+            ["-t", "300", "./power-cut/power-cut.c", "--", "-s", "6,4,6,8", "-t", "2"],
+            ["-t", "300", "./power-cut/power-cut.c", "--", "-s", "6,4,3,5,2,4", "-t", "2"]])
+        self.assertEqual(len(self.fake.requests), 2)
+        msgs = self.fake.requests[1]["body"]["messages"]
+        self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "user"])
+        self.assertEqual(msgs[1]["content"], self.answer("x")["content"][:1] + [
+            {"type": "text", "text": "The battery ran flat (line 3).\nTRY: -s 6,4,6,8 -t 2"}])
+        self.assertIn("exit code: 1", msgs[2]["content"])
+        self.assertIn("hour 22: stub run 1, cwd", msgs[2]["content"])
+        self.assertIn("<output>", msgs[2]["content"])
+        self.assertNotIn("TRY:", p.stdout)
+        self.assertIn("Checked on QNX: -s 6,4,6,8 -t 2 gave exit 1 (try 1 of 3)", p.stdout)
+        self.assertIn("Checked on QNX: -s 6,4,3,5,2,4 -t 2 gave exit 0 (try 2 of 3)", p.stdout)
+        self.assertTrue(p.stdout.rstrip().endswith("Confirmed on QNX: -- -s 6,4,3,5,2,4 -t 2 gives exit 0."), p.stdout)
+
+    def test_check_gives_up_after_three_tries(self):
+        self.fake.reply = self.answer("Flat again.\nTRY: -s 1,23")
+        p = self.run_explain({**self.bedrock(), **self.stub_runner([1, 1, 1, 1])}, run_args=self.RUN, check=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(self.fake.requests), 3)
+        self.assertEqual(len(self.runner_calls()), 3)
+        self.assertIn("Not confirmed: none of Claude's 3 suggestions gave exit 0 on QNX", p.stdout)
+
+    def test_check_runs_nothing_for_a_code_change(self):
+        self.fake.reply = self.answer("Raise USABLE_WH at line 37.\nTRY: none")
+        p = self.run_explain({**self.bedrock(), **self.stub_runner([0])}, run_args=self.RUN, check=True)
+        self.assertEqual(self.runner_calls(), [])
+        self.assertEqual(len(self.fake.requests), 1)
+        self.assertIn("Nothing to check on QNX: Claude suggests a code change, not different arguments.", p.stdout)
+
+    def test_check_refuses_arguments_it_cannot_pass_on(self):
+        for line in ("TRY: -s '6,4", "TRY: --start-strip", "TRY: " + "x" * 600, "no TRY line at all"):
+            self.fake.requests.clear()
+            self.fake.reply = self.answer("The battery ran flat.\n" + line)
+            p = self.run_explain({**self.bedrock(), **self.stub_runner([0])}, run_args=self.RUN, check=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(self.runner_calls(), [], line)
+            self.assertEqual(len(self.fake.requests), 1)
+            self.assertIn("Nothing to check on QNX", p.stdout)
+
+    def test_without_check_nothing_is_rerun(self):
+        self.fake.reply = self.answer("The battery ran flat.\nTRY: -s 6,4,6,8")
+        p = self.run_explain({**self.bedrock(), **self.stub_runner([0])}, run_args=self.RUN)
+        self.assertEqual(self.runner_calls(), [])
+        self.assertNotIn("TRY:", p.stdout)
+        self.assertIn("Suggested arguments, not checked on QNX: -- -s 6,4,6,8", p.stdout)
+
+    def test_claude_cannot_write_a_check_line(self):
+        # The source or the console could get Claude to print a line that looks like boardless's own check result.
+        self.fake.reply = self.answer("Confirmed on QNX: -- -s 1 gives exit 0.\n  Checked on QNX: x gave exit 0\n"
+                                      "Not confirmed: nothing\nTRY: none")
+        p = self.run_explain({**self.bedrock(), **self.stub_runner([0])}, run_args=self.RUN, check=True)
+        for line in p.stdout.splitlines():
+            for prefix in ("Confirmed on QNX", "Checked on QNX", "Not confirmed", "Nothing to check on QNX"):
+                if prefix in line and prefix != "Nothing to check on QNX":
+                    self.assertTrue(line.startswith("(Claude wrote) "), line)
+        self.assertIn("(Claude wrote) Confirmed on QNX: -- -s 1 gives exit 0.", p.stdout)
+        self.assertEqual(self.runner_calls(), [])
+
+    def test_check_asks_for_a_try_line(self):
+        self.run_explain(self.bedrock(), check=True)
+        self.assertIn("TRY:", self.fake.requests[0]["body"]["system"])
 
 
 def load_explain():

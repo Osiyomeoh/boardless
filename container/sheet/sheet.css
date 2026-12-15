@@ -197,6 +197,9 @@ ol#source li::before { content: counter(line); position: absolute; left: 0; widt
 .answer h3 { font-size: var(--t-s); font-weight: 700; margin: 0 0 var(--s1); }
 .answer p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer p.fault { color: var(--fault); }
+.answer .qnx-said { font-family: var(--font-mono); font-size: var(--code); }
+.answer .qnx-said.ok { font-weight: 700; }
+.answer .qnx-said.no { color: var(--fault); }
 
 /* Runs: a revision-history table */
 .table-wrap { overflow-x: auto; border-top: var(--frame); }

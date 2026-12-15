@@ -110,9 +110,30 @@ after the output: what happened, citing source lines, the smallest change, and w
 or to QEMU. `explain` still exits with the program's own exit code. On the run sheet, a run that ends with a
 non-zero code gets an **Ask Claude about exit N** button under the console, which does the same for that run.
 
+Claude ends its answer with the arguments it expects to give exit 0, and boardless runs the program on QNX again
+with them before you see them as a fix. From the first real run of the checks, on the command above (Dec 15):
+
+```
+Checked on QNX: -s 12,12 -t 2 gave exit 1 (try 1 of 3)
+Checked on QNX: -s 10,4,10 -t 2 gave exit 0 (try 2 of 3)
+
+Confirmed on QNX: -- -s 10,4,10 -t 2 gives exit 0.
+```
+
+If that isn't exit 0, boardless sends Claude the new run's output and asks again, up to 3 tries. The last line says
+how it ended: `Confirmed on QNX: -- <arguments> gives exit 0.`, or `Not confirmed: none of Claude's 3 suggestions
+gave exit 0 on QNX.` boardless never changes the source. When Claude says only a code change would help, boardless
+says so and runs nothing. Each try is a full build, boot and run, about a minute on an M1. The run sheet doesn't
+start another run until the checks are done.
+
 - Nothing is sent unless you run `explain` or press the button, and only after a run that ended with a non-zero
   code. What is sent: the `.c` files named in the run (up to 100 KB each), the run's arguments, and the first 40
-  lines and last 16 KB of its output.
+  lines and last 16 KB of its output. For each check that doesn't give exit 0, that run's output is sent too, cut
+  the same way.
+- boardless runs Claude's arguments only if they split like shell words, are at most 500 characters, and have no
+  control characters, `--start-strip` or `--end-strip`. Otherwise it says why and runs nothing. A line of Claude's
+  answer that starts like one of boardless's check lines is shown as `(Claude wrote) ...`, so only boardless can
+  say what QNX did.
 - Where it goes, checked in this order:
   - **Amazon Bedrock, Messages endpoint**: runs Claude when `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION` are set.
   - **Amazon Bedrock, runtime endpoint**: runs Claude when AWS keys are set: from `AWS_PROFILE` (boardless asks
@@ -131,7 +152,13 @@ non-zero code gets an **Ask Claude about exit N** button under the console, whic
   ran flat, and cited the right lines (the exit-status comment, `USABLE_WH`, the summary and the `return`). Both
   times its first suggested fix was wrong. I ran each one on QNX: `-s 6,6,6,6` left the house dark for 72
   minutes, and `-s 6,4,6,8` for 130, because the 250 W evening load drains the battery in under five hours. Its
-  second suggestion the second time, the default pattern, is right: that run ends with exit 0. The source and the output are sent
+  second suggestion the second time, the default pattern, is right: that run ends with exit 0. That is why
+  boardless now runs Claude's arguments on QNX before it shows them as a fix. In the first real run of those checks
+  (above), its first suggestion was wrong again and the check caught it; its second gave exit 0. From qcc to the
+  `Confirmed` line took 127 s. Its reading in that run also said the default pattern fails, which is wrong (it
+  exits 0 in the end-to-end tests): boardless checks the arguments, not the words. In the second real run of the
+  checks, from the run sheet's button, its first suggestion (`-s 2,4,14,4 -t 2`) gave exit 0 on QNX, so the answer
+  ended `Confirmed` after one check, 39 s after the button was pressed. The source and the output are sent
   marked as data, and Claude is told not to follow instructions inside them. The tests check that a file name, a
   source comment or a line of output can't close those marks.
 
@@ -147,7 +174,8 @@ non-zero code gets an **Ask Claude about exit N** button under the console, whic
   page. The server runs `boardless-inside run` and turns its output into events for the page.
 - `container/boardless-explain`: runs in the container after a run that ended with a non-zero code. It sends the
   source and the run's output to Claude on Amazon Bedrock or the Claude API, in Python's standard library (SigV4
-  signing included), and prints the answer.
+  signing included), and prints the answer. With `--check` (as `explain` and the sheet call it), it runs Claude's
+  suggested arguments through `boardless-inside run` and asks again when they don't give exit 0.
 - Docker volume `boardless-home`: holds the SDP and your licence. It is case-sensitive like the Linux hosts the SDP
   supports. A default APFS folder isn't.
 
@@ -260,9 +288,9 @@ To run it yourself (sources at the tags in the plan files): `eval/run-ports.sh a
 | Suite | Needs | What it covers | Last result |
 |---|---|---|---|
 | `tests/run-tests.sh` | bash only | MAC and machine-id pinning, path and argument refusals, Docker hints off, snippet contents, setup redacting the password and licence key from Software Center's logs (with a stub Software Center), reading exit codes from real QNX console captures, `sheet` port checks and how it passes the key, `explain` stopping before Docker with no key and passing keys by name only, `AWS_PROFILE` keys from a stub AWS CLI | 47 passed, 0 failed |
-| `tests/sheet-tests.sh` | Docker and the image, no SDP | the run sheet's server with a stub runner: the key, Host and Origin checks, the content policy, files outside the folder, a whole run's events, a build error, one run at a time, Stop ending QEMU, the Explain button's endpoint. Then `boardless-explain` against a local stand-in for the Messages API: the request to Amazon Bedrock (API key, and AWS keys signed with SigV4, checked against two known-answer signatures from botocore) and to the Claude API, the order they're tried in, no key, a bad region or model ID, a refusal, a cut-short answer, HTTP errors, long output cut, and prompt injection through a file name, a source comment and the output. Nothing leaves the machine | 20 + 22 passed |
+| `tests/sheet-tests.sh` | Docker and the image, no SDP | the run sheet's server with a stub runner: the key, Host and Origin checks, the content policy, files outside the folder, a whole run's events, a build error, one run at a time, Stop ending QEMU, the Explain button's endpoint, which holds the run lock while Claude's arguments run on QNX. Then `boardless-explain` against a local stand-in for the Messages API: the request to Amazon Bedrock (API key, and AWS keys signed with SigV4, checked against two known-answer signatures from botocore) and to the Claude API, the order they're tried in, no key, a bad region or model ID, a refusal, a cut-short answer, HTTP errors, long output cut, and prompt injection through a file name, a source comment and the output. Then the checks, with a stub runner: rerunning Claude's arguments until exit 0 and sending the failed run back, giving up after 3, no run for a code change or for arguments it can't pass on, and Claude's text unable to pass as a check line. Nothing leaves the machine | 21 + 29 passed |
 | `tests/args-preprocess.sh` | the SDP, no boot | 18 awkward arguments through mkqnximage's own preprocessor | 18 unchanged, 0 changed |
-| `tests/e2e.sh` | the SDP; about 5 min | 7 real runs on QNX 8.0, and 4 cases it must refuse or catch: compile error, a program that never exits, bad usage on the target, an absolute path | 11 passed, 0 failed (307 s, Dec 15) |
+| `tests/e2e.sh` | the SDP; about 5 min | 7 real runs on QNX 8.0, and 4 cases it must refuse or catch: compile error, a program that never exits, bad usage on the target, an absolute path | 11 passed, 0 failed (335 s, Dec 15 15:40) |
 
 CI (`.github/workflows/ci.yml`) runs shellcheck, the unit tests and a secret scan. The end-to-end suite needs a
 licensed SDP, so it runs only on my Mac.
@@ -290,11 +318,14 @@ licensed SDP, so it runs only on my Mac.
   `setup` redacts its logs after every call and on Ctrl-C. If setup is killed outright, or you ran Software Center
   by hand, run `boardless setup` again: it redacts old logs first, even when the SDP is already installed.
 - **power-cut's battery is a model,** not a measurement of any real inverter.
-- **`explain` has been called for real twice,** both on the Bedrock runtime endpoint with Claude Sonnet 4.6 (see
-  above). The tests use a local stand-in for the Messages API and check what boardless sends and how it handles
-  each kind of reply. The Bedrock API key route and the Claude API route haven't had a real call. I haven't
-  measured how often Claude's reading is right: in both real runs the cause and lines were right and the first
-  suggested fix was wrong. boardless doesn't check Claude's suggestions; run them yourself.
+- **`explain` has been called for real four times,** all on the Bedrock runtime endpoint with Claude Sonnet 4.6
+  (see above), the last two with the checks on QNX (one from the terminal, one from the run sheet). The tests use a
+  local stand-in for the Messages API and check what boardless sends and how it handles each kind of reply. The
+  Bedrock API key route and the Claude API route haven't had a real call. I haven't measured how often Claude's
+  reading is right: in all four real runs the cause and lines were right; the first suggested fix was wrong in the
+  first three and right in the fourth. boardless checks only Claude's suggested arguments, on
+  the same QEMU target. It doesn't check a suggested code change, and exit 0 means the program reported success
+  with those arguments, not that they are the right ones for your case.
   It answers about the last run only, and waits for the whole answer instead of streaming it.
 
 ## Related work
@@ -336,6 +367,7 @@ emulated under Rosetta.
 | It uses QNX's own APIs | `examples/power-cut/power-cut.c`: `ChannelCreate`, `MsgReceive`, `MsgSend`, `timer_create` with `SIGEV_PULSE_INIT` |
 | It works on programs I didn't write | `eval/results-b.md` |
 | What `explain` sends, and where | `container/boardless-explain` (`prompt()`, `backend()`, `sigv4()`), `profile_keys` in `boardless`, and `tests/test_explain.py` |
+| What "checked on QNX" means | `container/boardless-explain` (`try_args()`, `rerun()`, `followup()`, `OUR_LINE`) and `test_check_*` and `test_claude_cannot_write_a_check_line` in `tests/test_explain.py` |
 
 ## Licence
 

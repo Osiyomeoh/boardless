@@ -5,7 +5,8 @@
 #   boardless run [-v] [-t secs] [-Idir -Dx -lfoo] file.c [more.c...] [-- args]
 #                                             build, boot QNX 8.0, run it, exit with its exit code
 #   boardless explain [run options] file.c [-- args]
-#                                             the same, and if it fails, ask Claude why (needs a key: see README)
+#                                             the same, and if it fails, ask Claude why and run Claude's
+#                                             suggested arguments on QNX to check them (needs a key: see README)
 #   boardless shell                              a shell with the SDP environment (qcc, mkqnximage, ...)
 #   boardless doctor                             check the host, container and SDP
 #   boardless sheet [port]                       the run sheet: run a C file from this folder in your browser

@@ -153,6 +153,8 @@ def qemu_version():
 
 RUN_LOCK = threading.Lock()
 EXPLAIN_LOCK = threading.Lock()
+# Set while the explainer holds RUN_LOCK to run Claude's suggested arguments on QNX.
+CHECKING = threading.Event()
 # The last run that finished, for the Explain button: its arguments, exit code and output (the first and last lines).
 LAST = {"run": None}
 LOG_HEAD, LOG_TAIL = 200, 4000
@@ -265,6 +267,8 @@ class Sheet(BaseHTTPRequestHandler):
         if type(timeout) is not int or not 10 <= timeout <= 3600:
             return self.send(400, {"error": "timeout: a whole number of seconds from 10 to 3600"})
         if not RUN_LOCK.acquire(blocking=False):
+            if CHECKING.is_set():
+                return self.send(409, {"error": "boardless is checking Claude's suggestion on QNX; wait for the answer"})
             return self.send(409, {"error": "a run is going; wait for it or press Stop"})
         try:
             rel = os.path.relpath(source_path(rel), SRC)
@@ -276,20 +280,30 @@ class Sheet(BaseHTTPRequestHandler):
         return None
 
     def explain(self):
-        """Ask Claude why the last run failed: boardless-explain with that run's arguments and output."""
+        """Ask Claude why the last run failed: boardless-explain --check with that run's arguments and output. It
+        runs the program again with Claude's suggested arguments, so it holds RUN_LOCK while it works."""
         run = LAST["run"]
         if run is None or run["code"] in (0, None):
             return self.send(400, {"error": "nothing to explain: the last run didn't fail"})
         if not EXPLAIN_LOCK.acquire(blocking=False):
             return self.send(409, {"error": "already asking Claude about this run"})
+        if not RUN_LOCK.acquire(blocking=False):
+            EXPLAIN_LOCK.release()
+            return self.send(409, {"error": "a run is going; ask Claude when it has ended"})
+        CHECKING.set()
+        # 3 answers (5 minutes each at most) and 3 runs (the run's timeout and 2 minutes for qcc and the image).
+        run_secs = int(run["args"][run["args"].index("-t") + 1]) if "-t" in run["args"] else 300
+        limit = 3 * (300 + run_secs + 120) + 60
         try:
-            p = subprocess.run(EXPLAINER + ["--exit", str(run["code"]), "--log", "-", "--run"] + run["args"],
-                               input=run["log"].encode(), cwd=SRC, capture_output=True, timeout=330)
+            p = subprocess.run(EXPLAINER + ["--check", "--exit", str(run["code"]), "--log", "-", "--run"] + run["args"],
+                               input=run["log"].encode(), cwd=SRC, capture_output=True, timeout=limit)
         except subprocess.TimeoutExpired:
-            return self.send(504, {"error": "Claude took longer than 5 minutes; try again"})
+            return self.send(504, {"error": f"Claude and the checks on QNX took longer than {limit // 60} minutes"})
         except OSError as e:
             return self.send(500, {"error": f"could not start the explainer: {e.strerror}"})
         finally:
+            CHECKING.clear()
+            RUN_LOCK.release()
             EXPLAIN_LOCK.release()
         notes = [clean(ln)[len("[boardless] "):] for ln in p.stderr.splitlines()
                  if clean(ln).startswith("[boardless] ")]

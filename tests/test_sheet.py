@@ -318,6 +318,24 @@ class ExplainEndpointTest(unittest.TestCase):
         self.assertIn("no access", error)
         self.assertNotIn(self.te.TOKEN.encode(), raw)
 
+    def test_5_explain_checks_claudes_arguments_on_qnx_and_holds_the_run_lock(self):
+        self.fake.replies = [self.te.OK_REPLY | {"content": [{"type": "text", "text": "Exit 3 is fixed.\nTRY: fixed"}]}]
+        got = {}
+        t = threading.Thread(target=lambda: got.update(r=self.req("POST", "/api/explain", {})))
+        t.start()
+        time.sleep(0.6)  # the stub's `fixed` run takes a second
+        busy, raw, _ = self.req("POST", "/api/run", {"file": "hello.c", "args": ""})
+        self.assertEqual(busy, 409, raw)
+        self.assertIn("checking Claude's suggestion", json.loads(raw)["error"])
+        t.join(30)
+        status, raw, _ = got["r"]
+        self.assertEqual(status, 200, raw)
+        text = json.loads(raw)["text"]
+        self.assertNotIn("TRY:", text)
+        self.assertIn("Checked on QNX: fixed gave exit 0 (try 1 of 3)", text)
+        self.assertIn("Confirmed on QNX: -- fixed gives exit 0.", text)
+        self.assertEqual(self.req("POST", "/api/run", {"file": "hello.c", "args": "x"})[0], 200)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
