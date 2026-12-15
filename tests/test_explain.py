@@ -3,6 +3,9 @@ in for Amazon Bedrock and the Anthropic API, so the tests need no key and send n
 
     tests/sheet-tests.sh
 """
+import datetime
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -16,6 +19,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EXPLAIN = os.path.join(os.path.dirname(HERE), "container", "boardless-explain")
 TOKEN = "fake-bedrock-token-0123456789"  # gitleaks:allow (made up for the tests)
 API_KEY = "fake-anthropic-key-9876543210"  # gitleaks:allow (made up for the tests)
+KEY_ID = "AKIDFAKE0123456789"  # gitleaks:allow (made up for the tests)
+SECRET = "fake-secret-access-key/0123456789+"  # gitleaks:allow (made up for the tests)
+SESSION = "fake-session-token-0123456789=="  # gitleaks:allow (made up for the tests)
 
 OK_REPLY = {
     "id": "msg_1", "type": "message", "role": "assistant", "model": "anthropic.claude-opus-5-5",
@@ -79,19 +85,74 @@ class ExplainTest(unittest.TestCase):
     def run_explain(self, env, run_args=None, code="1", log=None):
         e = {k: v for k, v in os.environ.items()
              if k not in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION", "ANTHROPIC_API_KEY",
-                          "BOARDLESS_MODEL", "BOARDLESS_EXPLAIN_BASE")}
+                          "BOARDLESS_MODEL", "BOARDLESS_EXPLAIN_BASE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+                          "AWS_SESSION_TOKEN", "AWS_PROFILE")}
         e["BOARDLESS_EXPLAIN_BASE"] = self.fake.base
         e.update(env)
         argv = [sys.executable, "-I", EXPLAIN, "--exit", code, "--log", "-", "--run"]
         argv += run_args if run_args is not None else ["-t", "300", "./" + self.src, "--", "-t", "4"]
         p = subprocess.run(argv, input=self.log if log is None else log, capture_output=True, text=True,
                            cwd=self.dir, env=e, timeout=60)
-        for secret in (TOKEN, API_KEY):
+        for secret in (TOKEN, API_KEY, SECRET, SESSION):
             self.assertNotIn(secret, p.stdout + p.stderr)
         return p
 
     def bedrock(self, **extra):
         return {"AWS_BEARER_TOKEN_BEDROCK": TOKEN, "AWS_REGION": "us-east-1", **extra}
+
+    def keys(self, **extra):
+        return {"AWS_ACCESS_KEY_ID": KEY_ID, "AWS_SECRET_ACCESS_KEY": SECRET, "AWS_SESSION_TOKEN": SESSION,
+                "AWS_REGION": "us-east-1", **extra}
+
+    def test_bedrock_runtime_with_aws_keys(self):
+        p = self.run_explain(self.keys(BOARDLESS_MODEL="us.anthropic.claude-sonnet-4-6"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        (req,) = self.fake.requests
+        self.assertEqual(req["path"], "/model/us.anthropic.claude-sonnet-4-6/invoke")
+        h = {k.lower(): v for k, v in req["headers"].items()}
+        self.assertRegex(h["authorization"], r"^AWS4-HMAC-SHA256 Credential=AKIDFAKE0123456789/\d{8}/us-east-1/bedrock/"
+                         r"aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-security-token, "
+                         r"Signature=[0-9a-f]{64}$")
+        self.assertRegex(h["x-amz-date"], r"^\d{8}T\d{6}Z$")
+        self.assertEqual(h["x-amz-security-token"], SESSION)
+        self.assertNotIn("x-api-key", h)
+        self.assertNotIn("anthropic-version", h)
+        b = req["body"]
+        self.assertEqual(b["anthropic_version"], "bedrock-2023-05-31")
+        self.assertNotIn("model", b)  # the model is in the path
+        self.assertNotIn("fallbacks", b)
+        self.assertEqual(b["thinking"], {"type": "adaptive"})
+        self.assertIn("hour 9: battery flat", b["messages"][0]["content"])
+        self.assertIn("us.anthropic.claude-sonnet-4-6", p.stderr)
+        self.assertIn("Amazon Bedrock", p.stderr)
+
+    def test_aws_keys_default_model_and_path_encoding(self):
+        self.run_explain(self.keys())
+        self.assertEqual(self.fake.requests[0]["path"], "/model/global.anthropic.claude-opus-5-5/invoke")
+        self.run_explain(self.keys(BOARDLESS_MODEL="us.anthropic.claude-haiku-4-5-20251001-v1:0"))
+        self.assertEqual(self.fake.requests[1]["path"], "/model/us.anthropic.claude-haiku-4-5-20251001-v1%3A0/invoke")
+
+    def test_aws_keys_need_both_halves_and_a_region(self):
+        p = self.run_explain({"AWS_ACCESS_KEY_ID": KEY_ID, "AWS_SECRET_ACCESS_KEY": SECRET})
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("AWS_REGION", p.stderr)
+        p = self.run_explain({"AWS_ACCESS_KEY_ID": KEY_ID, "AWS_REGION": "us-east-1"})
+        self.assertEqual(p.returncode, 3)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_order_is_bedrock_token_then_aws_keys_then_api_key(self):
+        self.run_explain(self.keys(AWS_BEARER_TOKEN_BEDROCK=TOKEN))
+        self.run_explain(self.keys(ANTHROPIC_API_KEY=API_KEY))
+        self.assertEqual([r["path"][:7] for r in self.fake.requests], ["/anthro", "/model/"])
+
+    def test_bedrock_runtime_error_detail_is_shown(self):
+        # Bedrock's runtime endpoint puts the reason in "message", not "error.message".
+        self.fake.status = 403
+        self.fake.reply = {"message": "anthropic.claude-opus-5-5 is not available for this account."}
+        p = self.run_explain(self.keys())
+        self.assertEqual(p.returncode, 4)
+        self.assertIn("not available for this account", p.stderr)
+        self.assertIn("BOARDLESS_MODEL", p.stderr)
 
     def test_no_credentials_is_a_clear_error_and_sends_nothing(self):
         p = self.run_explain({})
@@ -232,6 +293,42 @@ class ExplainTest(unittest.TestCase):
         p = self.run_explain(self.bedrock(), run_args=["../../etc/passwd.c"])
         self.assertEqual(p.returncode, 2)
         self.assertEqual(self.fake.requests, [])
+
+
+def load_explain():
+    loader = importlib.machinery.SourceFileLoader("boardless_explain", EXPLAIN)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+class SigV4Test(unittest.TestCase):
+    """Known answers computed by botocore (the AWS CLI's own signer) with a fixed clock and AWS's documented example
+    keys. The first is AWS's published get-vanilla test case."""
+    EX_ID = "AKIDEXAMPLE"
+    EX_SECRET = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"  # gitleaks:allow (AWS's documented example key)
+    WHEN = datetime.datetime(2015, 8, 30, 12, 36, 0, tzinfo=datetime.timezone.utc)
+
+    def test_aws_get_vanilla(self):
+        h = load_explain().sigv4("GET", "https://example.amazonaws.com/", b"", {}, "us-east-1", "service",
+                                 self.EX_ID, self.EX_SECRET, "", self.WHEN)
+        self.assertEqual(h, {
+            "x-amz-date": "20150830T123600Z",
+            "authorization": "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, "
+                             "SignedHeaders=host;x-amz-date, "
+                             "Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"})
+
+    def test_bedrock_runtime_post_with_session_token(self):
+        url = ("https://bedrock-runtime.us-east-1.amazonaws.com/model/"
+               "us.anthropic.claude-haiku-4-5-20251001-v1%3A0/invoke")
+        h = load_explain().sigv4("POST", url, b'{"max_tokens":16}', {"content-type": "application/json"},
+                                 "us-east-1", "bedrock", self.EX_ID, self.EX_SECRET, "EXAMPLE-SESSION-TOKEN", self.WHEN)
+        self.assertEqual(h, {
+            "x-amz-date": "20150830T123600Z",
+            "x-amz-security-token": "EXAMPLE-SESSION-TOKEN",
+            "authorization": "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/bedrock/aws4_request, "
+                             "SignedHeaders=content-type;host;x-amz-date;x-amz-security-token, "
+                             "Signature=adba275285b88b83e4f423f90ec5c7885547cecb4b39d77548a4aebf888ce62e"})
 
 
 if __name__ == "__main__":

@@ -313,7 +313,9 @@ class ExplainEndpointTest(unittest.TestCase):
         finally:
             self.fake.status, self.fake.reply = 200, self.te.OK_REPLY
         self.assertEqual(status, 502)
-        self.assertIn("rejected the credential (403)", json.loads(raw)["error"])
+        error = json.loads(raw)["error"]
+        self.assertIn("rejected the request (403)", error)
+        self.assertIn("no access", error)
         self.assertNotIn(self.te.TOKEN.encode(), raw)
 
 

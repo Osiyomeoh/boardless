@@ -28,9 +28,27 @@ check "run refuses paths outside the current directory (exit 2)" '[ $rc = 2 ]'
 check "die prints the message without its exit code" '[[ "$out" != *" 2" ]]'
 check "unknown command prints usage and exits 2" './boardless frobnicate >/dev/null 2>&1; [ $? = 2 ]'
 check "help shows the run command" './boardless --help | grep -q "boardless run"'
-out="$(env -u AWS_BEARER_TOKEN_BEDROCK -u ANTHROPIC_API_KEY ./boardless explain x.c 2>&1)"; rc=$?
+out="$(env -u AWS_BEARER_TOKEN_BEDROCK -u ANTHROPIC_API_KEY -u AWS_PROFILE -u AWS_ACCESS_KEY_ID ./boardless explain x.c 2>&1)"; rc=$?
 check "explain with no Claude credential stops before Docker (exit 3)" '[ $rc = 3 ] && [[ "$out" == *AWS_BEARER_TOKEN_BEDROCK* ]]'
 check "credentials go to the container by name only, never NAME=value" '[[ " ${CLAUDE_ENV[*]} " != *=* ]] && [[ " ${CLAUDE_ENV[*]} " == *" -e AWS_BEARER_TOKEN_BEDROCK "* ]]'
+# AWS_PROFILE: a stand-in `aws` answers for profile "good" only. The secret ends in "=", as real ones can.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/aws" <<'STUB'
+#!/bin/bash
+case "$*" in
+"configure export-credentials --profile good --format env-no-export") printf 'AWS_ACCESS_KEY_ID=AKIDFAKE01\nAWS_SECRET_ACCESS_KEY=fake/secret+x=\nAWS_SESSION_TOKEN=tok==\n' ;; # gitleaks:allow (made up for the tests)
+"configure get region --profile good") echo us-west-2 ;;
+*) exit 255 ;;
+esac
+STUB
+chmod +x "$TMP/bin/aws"
+got="$(env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u AWS_REGION -u AWS_DEFAULT_REGION \
+    -u AWS_BEARER_TOKEN_BEDROCK PATH="$TMP/bin:$PATH" AWS_PROFILE=good BOARDLESS_HOME="$TMP/home" bash -c \
+    'source ./boardless; set +eu; profile_keys && printf "%s|%s|%s|%s" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$AWS_SESSION_TOKEN" "$AWS_REGION"')"
+check "AWS_PROFILE: keys come from the AWS CLI whole, region from the profile" '[ "$got" = "AKIDFAKE01|fake/secret+x=|tok==|us-west-2" ]'
+out="$(env -u AWS_ACCESS_KEY_ID -u AWS_BEARER_TOKEN_BEDROCK -u ANTHROPIC_API_KEY PATH="$TMP/bin:$PATH" AWS_PROFILE=missing ./boardless explain x.c 2>&1)"; rc=$?
+check "AWS_PROFILE with no keys stops before Docker (exit 3), no key printed" '[ $rc = 3 ] && [[ "$out" == *"AWS_PROFILE=missing"* ]] && [[ "$out" != *fake/secret* ]]'
+check "AWS keys go to the container by name too" '[[ " ${CLAUDE_ENV[*]} " == *" -e AWS_SECRET_ACCESS_KEY "* ]] && [[ " ${CLAUDE_ENV[*]} " == *" -e AWS_SESSION_TOKEN "* ]] && [[ " ${CLAUDE_ENV[*]} " != *=* ]]'
 check "a file named explain is not explain mode" '! grep -q "\"\$1\" = explain\|\${1:-}\" = explain" boardless'
 unset DOCKER_CLI_HINTS
 # shellcheck disable=SC2317,SC2329  # the stub is called through dock (SC2329 is shellcheck 0.11's name for it)

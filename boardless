@@ -84,14 +84,40 @@ cmd_setup() {
 
 # Claude credentials go to the container by name (docker run -e NAME), so their values never appear on a command line.
 # docker leaves out any that aren't set. Only `explain` and the run sheet's Explain button use them.
-CLAUDE_ENV=(-e AWS_BEARER_TOKEN_BEDROCK -e AWS_REGION -e AWS_DEFAULT_REGION -e ANTHROPIC_API_KEY -e BOARDLESS_MODEL)
+CLAUDE_ENV=(-e AWS_BEARER_TOKEN_BEDROCK -e AWS_REGION -e AWS_DEFAULT_REGION -e ANTHROPIC_API_KEY -e BOARDLESS_MODEL
+            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN)
+
+# AWS_PROFILE=name: take that profile's keys from the AWS CLI for this one command, so Claude in Amazon Bedrock can be
+# called with them (signed with SigV4 inside the container). Nothing is written anywhere; no key is created.
+# Skipped when a Bedrock key or AWS keys are already in the environment.
+profile_keys() {
+    [ -n "${AWS_PROFILE:-}" ] || return 0
+    [ -z "${AWS_BEARER_TOKEN_BEDROCK:-}${AWS_ACCESS_KEY_ID:-}" ] || return 0
+    command -v aws >/dev/null || { say "AWS_PROFILE is set but the AWS CLI isn't installed (brew install awscli)"; return 1; }
+    local line name
+    while IFS= read -r line; do
+        name="${line%%=*}"
+        case "$name" in
+            AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN) export "$name=${line#*=}" ;;
+        esac
+    done < <(aws configure export-credentials --profile "$AWS_PROFILE" --format env-no-export 2>/dev/null || true)
+    if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+        say "AWS_PROFILE=$AWS_PROFILE: the AWS CLI gave no keys for it (check: aws configure list --profile $AWS_PROFILE)"
+        return 1
+    fi
+    if [ -z "${AWS_REGION:-}${AWS_DEFAULT_REGION:-}" ]; then
+        AWS_REGION="$(aws configure get region --profile "$AWS_PROFILE" 2>/dev/null || true)"
+        export AWS_REGION
+    fi
+}
 
 cmd_run() {
     # cmd_run run|explain args...: source files are passed relative to the current directory, mounted at /src.
     local what="$1" extra=(); shift
     if [ "$what" = explain ]; then
-        [ -n "${AWS_BEARER_TOKEN_BEDROCK:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ] ||
-            die "explain needs a credential: export AWS_BEARER_TOKEN_BEDROCK and AWS_REGION (Amazon Bedrock) or ANTHROPIC_API_KEY (Claude API) first" 3
+        profile_keys || exit 3
+        [ -n "${AWS_BEARER_TOKEN_BEDROCK:-}" ] || [ -n "${AWS_ACCESS_KEY_ID:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ] ||
+            die "explain needs a credential: export AWS_BEARER_TOKEN_BEDROCK and AWS_REGION (Amazon Bedrock), or AWS_PROFILE (Bedrock with that profile's keys), or ANTHROPIC_API_KEY (Claude API) first" 3
         extra=("${CLAUDE_ENV[@]}")
     fi
     local a
@@ -143,6 +169,7 @@ cmd_sheet() {
               sleep 0.5
           done ) &
     fi
+    profile_keys || say "the Explain button will say it has no credential"
     dock --init -p "127.0.0.1:$port:7788" "${CLAUDE_ENV[@]}" -e BOARDLESS_SHEET_TOKEN -e "BOARDLESS_SHEET_PORT=$port" \
         -e "BOARDLESS_SHEET_DIR=$(basename "$PWD")" -- python3 -u /opt/boardless/boardless-sheet
 }

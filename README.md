@@ -95,9 +95,13 @@ This is power-cut with `-s 2,10,2,10 -t 2`. It exits 1 on purpose: with ten hour
 ## Ask Claude about a run
 
 ```
-export AWS_BEARER_TOKEN_BEDROCK=...   # an Amazon Bedrock API key; or export ANTHROPIC_API_KEY=... instead
-export AWS_REGION=us-east-1           # the region the Bedrock key was made in
+# Amazon Bedrock with an AWS CLI profile: its keys sign each request, and no new key is made
+export AWS_PROFILE=my-profile AWS_REGION=us-east-1
+export BOARDLESS_MODEL=us.anthropic.claude-sonnet-4-6   # a model enabled for your account
 ./boardless explain examples/power-cut/power-cut.c -- -s 2,10,2,10 -t 2
+
+# or an Amazon Bedrock API key:  export AWS_BEARER_TOKEN_BEDROCK=... AWS_REGION=us-east-1
+# or the Claude API:              export ANTHROPIC_API_KEY=...
 ```
 
 `explain` takes the same arguments as `run` and runs the program the same way. If the program exits 0, that's
@@ -109,15 +113,25 @@ non-zero code gets an **Ask Claude about exit N** button under the console, whic
 - Nothing is sent unless you run `explain` or press the button, and only after a run that ended with a non-zero
   code. What is sent: the `.c` files named in the run (up to 100 KB each), the run's arguments, and the first 40
   lines and last 16 KB of its output.
-- Where it goes:
-  - **Amazon Bedrock**: runs Claude when `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION` are set. Checked first.
+- Where it goes, checked in this order:
+  - **Amazon Bedrock, Messages endpoint**: runs Claude when `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION` are set.
+  - **Amazon Bedrock, runtime endpoint**: runs Claude when AWS keys are set: from `AWS_PROFILE` (boardless asks
+    the AWS CLI for that profile's keys, for this one command) or from `AWS_ACCESS_KEY_ID` and
+    `AWS_SECRET_ACCESS_KEY`. The request is signed with SigV4 inside the container. The keys need
+    `bedrock:InvokeModel`; the region comes from `AWS_REGION` or the profile.
   - **The Claude API**: runs Claude when only `ANTHROPIC_API_KEY` is set.
-- The model is Claude Opus 5.5 unless `BOARDLESS_MODEL` names another. On Bedrock, the model must be enabled for
-  your account first.
+- The model is Claude Opus 5.5 unless `BOARDLESS_MODEL` names another (on the runtime endpoint, an inference
+  profile ID such as `us.anthropic.claude-sonnet-4-6`). On Bedrock, the model must be enabled for your account.
 - Keys reach the container by name (`docker run -e NAME`), so their values are on no command line. boardless
   doesn't print them, and removes them from any error message it shows.
 - With no key set, `explain` stops before it starts Docker (exit 3).
-- Claude's reading can be wrong: check it against the source and the console. The source and the output are sent
+- Claude's reading can be wrong: check it against the source and the console. I asked it twice on Dec 15 about
+  the run above, with my AWS profile and Claude Sonnet 4.6 (Opus 5.5 isn't enabled on my account): once with
+  `explain`, once with the sheet's button. Both times it said exit 1 was the program reporting that the battery
+  ran flat, and cited the right lines (the exit-status comment, `USABLE_WH`, the summary and the `return`). Both
+  times its first suggested fix was wrong. I ran each one on QNX: `-s 6,6,6,6` left the house dark for 72
+  minutes, and `-s 6,4,6,8` for 130, because the 250 W evening load drains the battery in under five hours. Its
+  second suggestion the second time, the default pattern, is right: that run ends with exit 0. The source and the output are sent
   marked as data, and Claude is told not to follow instructions inside them. The tests check that a file name, a
   source comment or a line of output can't close those marks.
 
@@ -132,8 +146,8 @@ non-zero code gets an **Ask Claude about exit N** button under the console, whic
 - `container/boardless-sheet` and `container/sheet/`: the run sheet's server, in Python's standard library, and its
   page. The server runs `boardless-inside run` and turns its output into events for the page.
 - `container/boardless-explain`: runs in the container after a run that ended with a non-zero code. It sends the
-  source and the run's output to Claude on Amazon Bedrock or the Claude API, in Python's standard library, and
-  prints the answer.
+  source and the run's output to Claude on Amazon Bedrock or the Claude API, in Python's standard library (SigV4
+  signing included), and prints the answer.
 - Docker volume `boardless-home`: holds the SDP and your licence. It is case-sensitive like the Linux hosts the SDP
   supports. A default APFS folder isn't.
 
@@ -245,8 +259,8 @@ To run it yourself (sources at the tags in the plan files): `eval/run-ports.sh a
 
 | Suite | Needs | What it covers | Last result |
 |---|---|---|---|
-| `tests/run-tests.sh` | bash only | MAC and machine-id pinning, path and argument refusals, Docker hints off, snippet contents, setup redacting the password and licence key from Software Center's logs (with a stub Software Center), reading exit codes from real QNX console captures, `sheet` port checks and how it passes the key, `explain` stopping before Docker with no key and passing keys by name only | 44 passed, 0 failed |
-| `tests/sheet-tests.sh` | Docker and the image, no SDP | the run sheet's server with a stub runner: the key, Host and Origin checks, the content policy, files outside the folder, a whole run's events, a build error, one run at a time, Stop ending QEMU, the Explain button's endpoint. Then `boardless-explain` against a local stand-in for the Messages API: the request to Amazon Bedrock and to the Claude API, no key, a bad region or model ID, a refusal, a cut-short answer, HTTP errors, long output cut, and prompt injection through a file name, a source comment and the output. Nothing leaves the machine | 20 + 15 passed |
+| `tests/run-tests.sh` | bash only | MAC and machine-id pinning, path and argument refusals, Docker hints off, snippet contents, setup redacting the password and licence key from Software Center's logs (with a stub Software Center), reading exit codes from real QNX console captures, `sheet` port checks and how it passes the key, `explain` stopping before Docker with no key and passing keys by name only, `AWS_PROFILE` keys from a stub AWS CLI | 47 passed, 0 failed |
+| `tests/sheet-tests.sh` | Docker and the image, no SDP | the run sheet's server with a stub runner: the key, Host and Origin checks, the content policy, files outside the folder, a whole run's events, a build error, one run at a time, Stop ending QEMU, the Explain button's endpoint. Then `boardless-explain` against a local stand-in for the Messages API: the request to Amazon Bedrock (API key, and AWS keys signed with SigV4, checked against two known-answer signatures from botocore) and to the Claude API, the order they're tried in, no key, a bad region or model ID, a refusal, a cut-short answer, HTTP errors, long output cut, and prompt injection through a file name, a source comment and the output. Nothing leaves the machine | 20 + 22 passed |
 | `tests/args-preprocess.sh` | the SDP, no boot | 18 awkward arguments through mkqnximage's own preprocessor | 18 unchanged, 0 changed |
 | `tests/e2e.sh` | the SDP; about 5 min | 7 real runs on QNX 8.0, and 4 cases it must refuse or catch: compile error, a program that never exits, bad usage on the target, an absolute path | 11 passed, 0 failed (307 s, Dec 15) |
 
@@ -276,9 +290,12 @@ licensed SDP, so it runs only on my Mac.
   `setup` redacts its logs after every call and on Ctrl-C. If setup is killed outright, or you ran Software Center
   by hand, run `boardless setup` again: it redacts old logs first, even when the SDP is already installed.
 - **power-cut's battery is a model,** not a measurement of any real inverter.
-- **`explain` is tested against a local stand-in for the Messages API,** which checks what boardless sends and how
-  it handles each kind of reply. I haven't measured how often Claude's reading is right. It answers about the last
-  run only, and waits for the whole answer instead of streaming it.
+- **`explain` has been called for real twice,** both on the Bedrock runtime endpoint with Claude Sonnet 4.6 (see
+  above). The tests use a local stand-in for the Messages API and check what boardless sends and how it handles
+  each kind of reply. The Bedrock API key route and the Claude API route haven't had a real call. I haven't
+  measured how often Claude's reading is right: in both real runs the cause and lines were right and the first
+  suggested fix was wrong. boardless doesn't check Claude's suggestions; run them yourself.
+  It answers about the last run only, and waits for the whole answer instead of streaming it.
 
 ## Related work
 
@@ -318,7 +335,7 @@ emulated under Rosetta.
 | It runs on QNX 8.0 | the recorded output above (`QNX 8.0.0`, `x86pc`), and `tests/fixtures/console-power-cut-exit1.log`, a full serial console from a real run |
 | It uses QNX's own APIs | `examples/power-cut/power-cut.c`: `ChannelCreate`, `MsgReceive`, `MsgSend`, `timer_create` with `SIGEV_PULSE_INIT` |
 | It works on programs I didn't write | `eval/results-b.md` |
-| What `explain` sends, and where | `container/boardless-explain` (`prompt()`, `backend()`), and `tests/test_explain.py` |
+| What `explain` sends, and where | `container/boardless-explain` (`prompt()`, `backend()`, `sigv4()`), `profile_keys` in `boardless`, and `tests/test_explain.py` |
 
 ## Licence
 

@@ -7,20 +7,29 @@
 # It sends the C source, the run's arguments and the run's output to Claude, and prints Claude's answer on stdout.
 # Nothing leaves the machine unless you run it. Credentials come from the environment, by name:
 #   AWS_BEARER_TOKEN_BEDROCK + AWS_REGION   Claude in Amazon Bedrock (bedrock-mantle endpoint), checked first
+#   AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY (+ AWS_SESSION_TOKEN) + AWS_REGION
+#                                           Claude in Amazon Bedrock (bedrock-runtime InvokeModel), signed with SigV4;
+#                                           `boardless` fills these from AWS_PROFILE through the AWS CLI
 #   ANTHROPIC_API_KEY                       the Claude API
 #   BOARDLESS_MODEL                         another model ID (default: Claude Opus 5.5)
 # Exit codes: 0 answered, 2 bad arguments, 3 no credential, 4 the API didn't answer (the message says why).
+import datetime
+import hashlib
+import hmac
 import html
 import json
 import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 VERSION = "2026-10-21"
 BEDROCK_MODEL = "anthropic.claude-opus-5-5"
 API_MODEL = "claude-opus-5-5"
+RUNTIME_MODEL = "global.anthropic.claude-opus-5-5"  # bedrock-runtime takes an inference profile ID
+RUNTIME_VERSION = "bedrock-2023-05-31"
 MAX_TOKENS = 16000
 HTTP_TIMEOUT = 300
 MAX_SOURCE = 100 * 1024
@@ -32,7 +41,8 @@ MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 RAN = re.compile(r"^\[boardless\] .+ exited with -?\d+ \(boot \+ run", re.M)  # cmd_run's own message
 LOCAL_BASE = re.compile(r"^http://127\.0\.0\.1:\d{1,5}$")
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-CREDENTIALS = ("AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_API_KEY")
+CREDENTIALS = ("AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+               "AWS_ACCESS_KEY_ID")
 
 SYSTEM = """You explain why a C program ended with a non-zero exit code when it was built and run with boardless: QNX SDP 8.0's qcc \
 (-Vgcc_ntox86_64 -Wall -O2, linked with -lm) builds it on an x86_64 Linux host, mkqnximage makes a QNX 8.0 image, and \
@@ -152,32 +162,79 @@ def prompt(code, run_argv, sources, timeout, args, log):
     return "\n".join(parts)
 
 
+def sigv4(method, url, body, headers, region, service, key_id, secret, token, when):
+    """AWS Signature Version 4 for one request with no query string: returns the headers to add (x-amz-date,
+    x-amz-security-token when there is a session token, authorization). Signs `headers`, host and those."""
+    u = urllib.parse.urlsplit(url)
+    stamp = when.strftime("%Y%m%dT%H%M%SZ")
+    signed = {k.lower(): " ".join(str(v).split()) for k, v in headers.items()}
+    signed.update({"host": u.netloc, "x-amz-date": stamp})
+    if token:
+        signed["x-amz-security-token"] = token
+    names = sorted(signed)
+    canonical = "\n".join([method, urllib.parse.quote(u.path or "/", safe="/~"), "",
+                           "".join(f"{k}:{signed[k]}\n" for k in names), ";".join(names),
+                           hashlib.sha256(body).hexdigest()])
+    scope = f"{stamp[:8]}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    k = ("AWS4" + secret).encode()
+    for part in (stamp[:8], region, service, "aws4_request"):
+        k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+    out = {"x-amz-date": stamp}
+    if token:
+        out["x-amz-security-token"] = token
+    out["authorization"] = (f"AWS4-HMAC-SHA256 Credential={key_id}/{scope}, SignedHeaders={';'.join(names)}, "
+                            f"Signature={hmac.new(k, to_sign.encode(), hashlib.sha256).hexdigest()}")
+    return out
+
+
+def need_region(why):
+    region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or ""
+    if not region:
+        fail(f"{why} but AWS_REGION isn't: export AWS_REGION=us-east-1 (the region to use Bedrock in)", 3)
+    if not REGION.match(region):
+        fail("AWS_REGION: give a region name such as us-east-1", 2)
+    return region
+
+
 def backend():
-    """(name, url, headers, model, extra body). Raises SystemExit with a message when something is missing."""
+    """dict(name, url, headers, model, body, sign). Raises SystemExit with a message when something is missing."""
     base = os.environ.get("BOARDLESS_EXPLAIN_BASE", "")
     if base and not LOCAL_BASE.match(base):
         fail("BOARDLESS_EXPLAIN_BASE is for tests: only http://127.0.0.1:<port> is allowed", 2)
     model = os.environ.get("BOARDLESS_MODEL", "")
     if model and not MODEL.match(model):
         fail("BOARDLESS_MODEL: give a model ID such as anthropic.claude-opus-4-8", 2)
+    messages = {"anthropic-version": VERSION}
     token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "")
     if token:
-        region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or ""
-        if not region:
-            fail("AWS_BEARER_TOKEN_BEDROCK is set but AWS_REGION isn't: export AWS_REGION=us-east-1 "
-                 "(the region the key was made in)", 3)
-        if not REGION.match(region):
-            fail("AWS_REGION: give a region name such as us-east-1", 2)
+        region = need_region("AWS_BEARER_TOKEN_BEDROCK is set")
         url = (base or f"https://bedrock-mantle.{region}.api.aws") + "/anthropic/v1/messages"
-        return (f"Amazon Bedrock ({region})", url, {"x-api-key": token}, model or BEDROCK_MODEL, {})
+        model = model or BEDROCK_MODEL
+        return dict(name=f"Amazon Bedrock ({region})", url=url, headers={**messages, "x-api-key": token},
+                    model=model, body={"model": model}, sign=None)
+    key_id, secret = os.environ.get("AWS_ACCESS_KEY_ID", ""), os.environ.get("AWS_SECRET_ACCESS_KEY", "")
+    if key_id and secret:
+        region = need_region("AWS_ACCESS_KEY_ID is set")
+        model = model or RUNTIME_MODEL
+        url = ((base or f"https://bedrock-runtime.{region}.amazonaws.com") + "/model/"
+               + urllib.parse.quote(model, safe="") + "/invoke")
+        session = os.environ.get("AWS_SESSION_TOKEN", "")
+        return dict(name=f"Amazon Bedrock ({region}, signed with your AWS keys)", url=url, headers={}, model=model,
+                    body={"anthropic_version": RUNTIME_VERSION},
+                    sign=lambda body, headers: sigv4("POST", url, body, headers, region, "bedrock", key_id, secret,
+                                                     session, datetime.datetime.now(datetime.timezone.utc)))
     key = os.environ.get("ANTHROPIC_API_KEY", "")
     if key:
         url = (base or "https://api.anthropic.com") + "/v1/messages"
+        model = model or API_MODEL
         # Bedrock has no server-side fallback; the Claude API does.
-        return ("the Claude API", url, {"x-api-key": key, "anthropic-beta": "server-side-fallback-2026-07-01"},
-                model or API_MODEL, {"fallbacks": "default"})
-    fail("no credential: export AWS_BEARER_TOKEN_BEDROCK and AWS_REGION (Claude in Amazon Bedrock) or "
-         "ANTHROPIC_API_KEY (the Claude API) in this Terminal, then run it again", 3)
+        return dict(name="the Claude API", url=url, model=model, sign=None,
+                    headers={**messages, "x-api-key": key, "anthropic-beta": "server-side-fallback-2026-07-01"},
+                    body={"model": model, "fallbacks": "default"})
+    fail("no credential: export AWS_BEARER_TOKEN_BEDROCK and AWS_REGION (Claude in Amazon Bedrock), or set "
+         "AWS_PROFILE (Bedrock with that profile's keys), or ANTHROPIC_API_KEY (the Claude API) in this Terminal, "
+         "then run it again", 3)
     raise AssertionError
 
 
@@ -191,12 +248,14 @@ def scrub(text):
 
 def http_error(name, status, body):
     try:
-        detail = json.loads(body)["error"]["message"]
-    except (ValueError, KeyError, TypeError):
+        data = json.loads(body)
+        detail = data["error"]["message"] if "error" in data else data.get("message") or data.get("Message") or ""
+    except (ValueError, KeyError, TypeError, AttributeError):
         detail = ""
     detail = scrub(str(detail))[:300]
     if status in (401, 403):
-        msg = f"{name} rejected the credential ({status}). Check the key, its region and its permissions"
+        msg = (f"{name} rejected the request ({status}). Check the key, its region, its permissions and that the "
+               "model is enabled for the account (BOARDLESS_MODEL picks another)")
     elif status == 404:
         msg = f"{name} has no such model or endpoint ({status}); check the model ID and that it's enabled"
     elif status == 429:
@@ -222,7 +281,8 @@ def main(argv):
     if not srcs:
         fail("no source file in the run's arguments", 2)
     sources = read_sources(srcs)
-    name, url, headers, model, extra = backend()
+    be = backend()
+    name, model = be["name"], be["model"]
     if argv[3] == "-":
         log = sys.stdin.buffer.read().decode("utf-8", "replace")
     else:
@@ -230,16 +290,18 @@ def main(argv):
             log = f.read().decode("utf-8", "replace")
 
     body = {
-        "model": model,
+        **be["body"],
         "max_tokens": MAX_TOKENS,
         "thinking": {"type": "adaptive"},
         "output_config": {"effort": "medium"},
         "system": SYSTEM,
         "messages": [{"role": "user", "content": prompt(code, run_argv, sources, timeout, args, log)}],
-        **extra,
     }
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers={
-        "content-type": "application/json", "anthropic-version": VERSION, **headers})
+    data = json.dumps(body).encode()
+    headers = {"content-type": "application/json", **be["headers"]}
+    if be["sign"]:
+        headers.update(be["sign"](data, {"content-type": "application/json"}))
+    req = urllib.request.Request(be["url"], data=data, method="POST", headers=headers)
     say(f"asking {model} on {name} about exit {code}; this sends the source and this run's output")
     try:
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:
