@@ -1,9 +1,6 @@
 .env
 .env.*
 !.env.example
-CLAUDE.md
-AGENTS.md
-.claude/
 # QNX installers and SDP content never go in this repo
 *.run
 qnx800/
