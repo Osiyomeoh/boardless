@@ -26,6 +26,7 @@ import re
 import shlex
 import subprocess
 import sys
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -51,6 +52,13 @@ TRY_LINE = re.compile(r"^[ \t]*TRY:[ \t]*(.*?)[ \t]*$", re.M)
 # echoing the source or the console) is marked as Claude's, so only boardless can say what QNX did.
 OUR_LINE = re.compile(r"^[ \t]*(?=(checked on qnx|confirmed on qnx|not confirmed|nothing to check on qnx|"
                       r"nothing checked on qnx|suggested arguments|suggested: no arguments))", re.M | re.I)
+# Claude's text is cleaned before boardless reads it or shows it: escape codes, line breaks other than \n, and
+# invisible characters could otherwise make a line look like one of boardless's own in a terminal.
+ESCAPE = re.compile(r"\x1b(\[[0-?]*[ -/]*[@-~]?|\][^\x07\x1b]*(\x07|\x1b\\)?|[P^_X][^\x1b]*(\x1b\\)?|.?)", re.S)
+BREAK = re.compile(r"\r\n?|[\x0b\x0c\x1c-\x1e\x85  ]")
+# Letters from other scripts that look like the Latin ones in boardless's lines (NFKC handles fullwidth and the rest).
+LOOKALIKE = str.maketrans(dict(zip("АВСЕНІЈКМОРЅТХУаеорсухіјѕԁһԛӏΑΒΕΗΙΚΜΝΟΡΤΧΥΖονρι",
+                                   "ABCEHIJKMOPSTXYaeopcyxijsdhqlABEHIKMNOPTXYZovpi")))
 CHECK_TRIES = 3
 MAX_TRY = 500
 RUNNER = shlex.split(os.environ.get("BOARDLESS_RUNNER", "bash /opt/boardless/boardless-inside run"))
@@ -327,11 +335,34 @@ def ask(be, messages):
     return reply, text
 
 
+def clean(text):
+    """Claude's text as plain lines: escape codes and control characters dropped, every line break made \\n,
+    invisible format characters dropped, every kind of space made a plain one. What boardless shows and runs is this."""
+    text = BREAK.sub("\n", ESCAPE.sub("", text))
+    kept = []
+    for c in text:
+        cat = unicodedata.category(c)
+        if c in "\n\t":
+            kept.append(c)
+        elif cat == "Zs":
+            kept.append(" ")
+        elif cat[0] != "C":
+            kept.append(c)
+    return "".join(kept)
+
+
+def claudes(line):
+    """A line of Claude's, marked when it starts like one of boardless's own, look-alike letters included."""
+    looks = unicodedata.normalize("NFKC", line).translate(LOOKALIKE)
+    return "(Claude wrote) " + line.lstrip(" \t") if OUR_LINE.match(looks) else line
+
+
 def split_try(text):
     """Claude's answer without its TRY lines, and the last TRY line's value (None when there isn't one)."""
+    text = clean(text)
     found = TRY_LINE.findall(text)
     shown = re.sub(r"\n{3,}", "\n\n", TRY_LINE.sub("", text)).strip()
-    return OUR_LINE.sub("(Claude wrote) ", shown), (found[-1] if found else None)
+    return "\n".join(claudes(ln) for ln in shown.split("\n")), (found[-1] if found else None)
 
 
 def try_args(value):

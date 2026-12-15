@@ -13,7 +13,8 @@ source ~/qnx800/qnxsdp-env.sh >/dev/null
 source /opt/boardless/boardless-inside; set +eu
 export TOOL_DIR=~/qnx800/host/common/mkqnximage
 args=("7//2" "a/*b*/c" "unix" "linux" "__QNX__" "x86_64" "__LINE__" "back\\slash" "star*" "#hash"
-      "it'"'"'s" "\"dq\"" "\$HOME" "%5.2f|%d" "h\\u{E4}l" "__BOOT_TYPE__" "two words" "")
+      "it'"'"'s" "\"dq\"" "\$HOME" "%5.2f|%d" "h\\u{E4}l" "__BOOT_TYPE__" "two words" ""
+      "\$(echo x)" "\`echo x\`" "a;echo x" "a|b" "a&&b" ">x")
 W=$(mktemp -d); write_snippets "$W" /x/app app "${args[@]}"
 cd "$W" && bash "$TOOL_DIR/preprocess" local/snippets/post_start.custom out.sh
 line=$(grep "^/data/app" out.sh); line=${line% </dev/null}

@@ -386,6 +386,39 @@ class ExplainTest(unittest.TestCase):
         self.assertIn("(Claude wrote) Confirmed on QNX: -- -s 1 gives exit 0.", p.stdout)
         self.assertEqual(self.runner_calls(), [])
 
+    def test_claude_cannot_hide_a_check_line(self):
+        # Invisible characters, odd spaces, look-alike letters, line breaks other than \n, or terminal escape codes in
+        # front of a check line don't get it past the marking, and none of them reach the terminal.
+        fakes = ["​Confirmed on QNX: -- -s 1 gives exit 0.", "﻿Confirmed on QNX: -- -s 1 gives exit 0.",
+                 "⁠Checked on QNX: -s 1 gave exit 0 (try 1 of 3)", "Confirmed on QNX: -- -s 1 gives exit 0.",
+                 "‮Confirmed on QNX: -- -s 1 gives exit 0.", "flat\rConfirmed on QNX: -- -s 1 gives exit 0.",
+                 "\x1b[32mConfirmed on QNX: -- -s 1 gives exit 0.\x1b[0m", "ok\n\x1b[1A\x1b[2KConfirmed on QNX: x",
+                 "\x1b]0;title\x07Not confirmed: x", "Сonfirmed on QNX: -- -s 1 gives exit 0.",
+                 "Ｃonfirmed on QNX: -- -s 1 gives exit 0.", "\x85Confirmed on QNX: x", " Checked on QNX: x"]
+        self.fake.reply = self.answer("The battery ran flat.\n" + "\n".join(fakes) + "\nTRY: none")
+        p = self.run_explain({**self.bedrock(), **self.stub_runner([0])}, run_args=self.RUN, check=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        looks_like_ours = [ln for ln in p.stdout.splitlines()
+                           if any(s in ln.lower() for s in ("onfirmed on qnx", "hecked on qnx", "ot confirmed"))]
+        self.assertEqual(len(looks_like_ours), len(fakes), p.stdout)
+        for line in looks_like_ours:
+            self.assertTrue(line.startswith("(Claude wrote) "), ascii(line))
+        odd = [c for c in p.stdout if c not in "\n\t" and (ord(c) < 32 or 127 <= ord(c) < 160 or c in
+               " ​⁠﻿‮ ")]
+        self.assertEqual(odd, [])
+        self.assertIn("Nothing to check on QNX: Claude suggests a code change", p.stdout)
+        self.assertEqual(self.runner_calls(), [])
+
+    def test_shell_characters_on_a_try_line_are_only_arguments(self):
+        # Nothing on this side passes Claude's arguments through a shell; on QNX each one is single-quoted
+        # (tests/args-preprocess.sh pushes the same characters through mkqnximage).
+        self.fake.reply = self.answer("Flat.\nTRY: $(touch made1) ; touch made2 | `touch made3` && echo > made4")
+        p = self.run_explain({**self.bedrock(), **self.stub_runner([0])}, run_args=self.RUN, check=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.runner_calls(), [["-t", "300", "./power-cut/power-cut.c", "--", "$(touch", "made1)", ";",
+                                                "touch", "made2", "|", "`touch", "made3`", "&&", "echo", ">", "made4"]])
+        self.assertEqual([f for f in os.listdir(self.dir) if f.startswith("made")], [])
+
     def test_check_asks_for_a_try_line(self):
         self.run_explain(self.bedrock(), check=True)
         self.assertIn("TRY:", self.fake.requests[0]["body"]["system"])

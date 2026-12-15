@@ -133,7 +133,10 @@ start another run until the checks are done.
 - boardless runs Claude's arguments only if they split like shell words, are at most 500 characters, and have no
   control characters, `--start-strip` or `--end-strip`. Otherwise it says why and runs nothing. A line of Claude's
   answer that starts like one of boardless's check lines is shown as `(Claude wrote) ...`, so only boardless can
-  say what QNX did.
+  say what QNX did. Before it reads or shows Claude's text, boardless drops terminal escape codes, control and
+  invisible characters, turns every line break into a plain one, and counts look-alike letters (a Cyrillic С) as
+  Latin, so none of these can hide a line of Claude's. Claude's arguments never pass through a shell on the Mac or
+  in the container; on QNX each one is single-quoted.
 - Where it goes, checked in this order:
   - **Amazon Bedrock, Messages endpoint**: runs Claude when `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION` are set.
   - **Amazon Bedrock, runtime endpoint**: runs Claude when AWS keys are set: from `AWS_PROFILE` (boardless asks
@@ -196,7 +199,7 @@ I hit each of these on the way to the first boot. They are what `setup` and `run
 - **The target's `/` is read-only.** The program runs in `/data/var/tmp/boardless`, which is new on every run.
 - **stdin is the serial console,** so a program that read it waited until the timeout. stdin is now `/dev/null`.
 - **mkqnximage runs the start script through the C preprocessor.** Quoted arguments survive it
-  (`tests/args-preprocess.sh` sends 18 awkward ones through). boardless refuses the few that would not: newlines,
+  (`tests/args-preprocess.sh` sends 24 awkward ones through, shell characters included). boardless refuses the few that would not: newlines,
   `--start-strip` and `--end-strip`.
 
 ## Example: power-cut
@@ -288,9 +291,9 @@ To run it yourself (sources at the tags in the plan files): `eval/run-ports.sh a
 | Suite | Needs | What it covers | Last result |
 |---|---|---|---|
 | `tests/run-tests.sh` | bash only | MAC and machine-id pinning, path and argument refusals, Docker hints off, snippet contents, setup redacting the password and licence key from Software Center's logs (with a stub Software Center), reading exit codes from real QNX console captures, `sheet` port checks and how it passes the key, `explain` stopping before Docker with no key and passing keys by name only, `AWS_PROFILE` keys from a stub AWS CLI | 47 passed, 0 failed |
-| `tests/sheet-tests.sh` | Docker and the image, no SDP | the run sheet's server with a stub runner: the key, Host and Origin checks, the content policy, files outside the folder, a whole run's events, a build error, one run at a time, Stop ending QEMU, the Explain button's endpoint, which holds the run lock while Claude's arguments run on QNX. Then `boardless-explain` against a local stand-in for the Messages API: the request to Amazon Bedrock (API key, and AWS keys signed with SigV4, checked against two known-answer signatures from botocore) and to the Claude API, the order they're tried in, no key, a bad region or model ID, a refusal, a cut-short answer, HTTP errors, long output cut, and prompt injection through a file name, a source comment and the output. Then the checks, with a stub runner: rerunning Claude's arguments until exit 0 and sending the failed run back, giving up after 3, no run for a code change or for arguments it can't pass on, and Claude's text unable to pass as a check line. Nothing leaves the machine | 21 + 29 passed |
-| `tests/args-preprocess.sh` | the SDP, no boot | 18 awkward arguments through mkqnximage's own preprocessor | 18 unchanged, 0 changed |
-| `tests/e2e.sh` | the SDP; about 5 min | 7 real runs on QNX 8.0, and 4 cases it must refuse or catch: compile error, a program that never exits, bad usage on the target, an absolute path | 11 passed, 0 failed (335 s, Dec 15 15:40) |
+| `tests/sheet-tests.sh` | Docker and the image, no SDP | the run sheet's server with a stub runner: the key, Host and Origin checks, the content policy, files outside the folder, a whole run's events, a build error, one run at a time, Stop ending QEMU, the Explain button's endpoint, which holds the run lock while Claude's arguments run on QNX. Then `boardless-explain` against a local stand-in for the Messages API: the request to Amazon Bedrock (API key, and AWS keys signed with SigV4, checked against two known-answer signatures from botocore) and to the Claude API, the order they're tried in, no key, a bad region or model ID, a refusal, a cut-short answer, HTTP errors, long output cut, and prompt injection through a file name, a source comment and the output. Then the checks, with a stub runner: rerunning Claude's arguments until exit 0 and sending the failed run back, giving up after 3, no run for a code change or for arguments it can't pass on, Claude's text unable to pass as a check line (13 disguises: invisible characters, odd spaces, look-alike letters, carriage returns, escape codes), and shell characters on a TRY line reaching the runner as plain arguments. Nothing leaves the machine | 21 + 31 passed |
+| `tests/args-preprocess.sh` | the SDP, no boot | 24 awkward arguments through mkqnximage's own preprocessor, including `$(echo x)`, backticks, `;`, `\|`, `&&` and `>` | 24 unchanged, 0 changed |
+| `tests/e2e.sh` | the SDP; about 5 min | 7 real runs on QNX 8.0, and 4 cases it must refuse or catch: compile error, a program that never exits, bad usage on the target, an absolute path | 11 passed, 0 failed (301 s, Dec 15 16:20) |
 
 CI (`.github/workflows/ci.yml`) runs shellcheck, the unit tests and a secret scan. The end-to-end suite needs a
 licensed SDP, so it runs only on my Mac.
