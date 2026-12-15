@@ -4,6 +4,8 @@
 #   boardless setup <qnx-setup-...-linux.run>   one time: x86_64 container, your licence, SDP 8.0
 #   boardless run [-v] [-t secs] [-Idir -Dx -lfoo] file.c [more.c...] [-- args]
 #                                             build, boot QNX 8.0, run it, exit with its exit code
+#   boardless explain [run options] file.c [-- args]
+#                                             the same, and if it fails, ask Claude why (needs a key: see README)
 #   boardless shell                              a shell with the SDP environment (qcc, mkqnximage, ...)
 #   boardless doctor                             check the host, container and SDP
 #   boardless sheet [port]                       the run sheet: run a C file from this folder in your browser
@@ -80,8 +82,18 @@ cmd_setup() {
     say "done. Try: boardless run examples/hello/hello.c"
 }
 
+# Claude credentials go to the container by name (docker run -e NAME), so their values never appear on a command line.
+# docker leaves out any that aren't set. Only `explain` and the run sheet's Explain button use them.
+CLAUDE_ENV=(-e AWS_BEARER_TOKEN_BEDROCK -e AWS_REGION -e AWS_DEFAULT_REGION -e ANTHROPIC_API_KEY -e BOARDLESS_MODEL)
+
 cmd_run() {
-    # Source files are passed relative to the current directory, which is mounted at /src.
+    # cmd_run run|explain args...: source files are passed relative to the current directory, mounted at /src.
+    local what="$1" extra=(); shift
+    if [ "$what" = explain ]; then
+        [ -n "${AWS_BEARER_TOKEN_BEDROCK:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ] ||
+            die "explain needs a credential: export AWS_BEARER_TOKEN_BEDROCK and AWS_REGION (Amazon Bedrock) or ANTHROPIC_API_KEY (Claude API) first" 3
+        extra=("${CLAUDE_ENV[@]}")
+    fi
     local a
     for a in "$@"; do
         [ "$a" = "--" ] && break
@@ -90,7 +102,7 @@ cmd_run() {
         esac
     done
     need_docker; need_image; ensure_identity
-    dock -- bash /opt/boardless/boardless-inside run "$@"
+    dock ${extra[@]+"${extra[@]}"} -- bash /opt/boardless/boardless-inside "$what" "$@"
 }
 
 cmd_shell() {
@@ -131,17 +143,18 @@ cmd_sheet() {
               sleep 0.5
           done ) &
     fi
-    dock --init -p "127.0.0.1:$port:7788" -e BOARDLESS_SHEET_TOKEN -e "BOARDLESS_SHEET_PORT=$port" \
+    dock --init -p "127.0.0.1:$port:7788" "${CLAUDE_ENV[@]}" -e BOARDLESS_SHEET_TOKEN -e "BOARDLESS_SHEET_PORT=$port" \
         -e "BOARDLESS_SHEET_DIR=$(basename "$PWD")" -- python3 -u /opt/boardless/boardless-sheet
 }
 
-usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
 
 main() {
     local c="${1:-}"; shift || true
     case "$c" in
         setup) cmd_setup "$@" ;;
-        run) cmd_run "$@" ;;
+        run) cmd_run run "$@" ;;
+        explain) cmd_run explain "$@" ;;
         shell) cmd_shell ;;
         doctor) cmd_doctor ;;
         sheet) cmd_sheet "$@" ;;

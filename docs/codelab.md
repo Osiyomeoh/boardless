@@ -333,6 +333,12 @@ To watch where the time goes, run `./boardless sheet` instead. It opens a page o
 file, type its arguments and run it. Each run is drawn as a timing diagram with one lane each for `qcc`
 (step 5), `mkqnximage` (step 6) and QEMU (steps 7 and 8), next to the serial console and the exit code.
 
+If a run ends with a code you didn't expect, `./boardless explain` runs it the same way and, when the code isn't
+0, sends the source and the console to Claude and prints what it reads there: what happened, citing lines, and the
+smallest change. It needs your own Amazon Bedrock key (`AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION`) or Claude API
+key (`ANTHROPIC_API_KEY`) exported in your terminal; the README says exactly what is sent. On the run sheet, the
+same thing is the **Ask Claude about exit N** button under the console.
+
 ## 10. Next: QNX message passing
 
 `examples/power-cut/power-cut.c` models a home inverter battery through a day of grid supply and outages. It uses

@@ -7,6 +7,7 @@
 # for this session. Every /api call must carry that key in X-Boardless-Token, and its Host and Origin headers must
 # name the loopback address, so another web page open in the same browser can't start a run (cross-site requests,
 # DNS rebinding). The page reads files only below the mounted folder and never writes any.
+import collections
 import hmac
 import json
 import os
@@ -26,6 +27,7 @@ LISTEN = (os.environ.get("BOARDLESS_SHEET_BIND", "0.0.0.0"), int(os.environ.get(
 SRC = os.path.realpath(os.environ.get("BOARDLESS_SRC", "/src"))
 DIR_NAME = os.environ.get("BOARDLESS_SHEET_DIR", os.path.basename(SRC))
 RUNNER = shlex.split(os.environ.get("BOARDLESS_RUNNER", "bash /opt/boardless/boardless-inside run"))
+EXPLAINER = shlex.split(os.environ.get("BOARDLESS_EXPLAINER", "python3 -I /opt/boardless/boardless-explain"))
 SDP_ENV = os.path.expanduser("~/qnx800/qnxsdp-env.sh")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sheet")
 STATIC = {
@@ -150,6 +152,10 @@ def qemu_version():
 
 
 RUN_LOCK = threading.Lock()
+EXPLAIN_LOCK = threading.Lock()
+# The last run that finished, for the Explain button: its arguments, exit code and output (the first and last lines).
+LAST = {"run": None}
+LOG_HEAD, LOG_TAIL = 200, 4000
 CURRENT = {"proc": None, "stopped": False}
 CURRENT_LOCK = threading.Lock()
 QEMU = qemu_version()
@@ -230,12 +236,14 @@ class Sheet(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
-        if url.path not in ("/api/run", "/api/stop"):
+        if url.path not in ("/api/run", "/api/stop", "/api/explain"):
             return self.send(404, {"error": "not found"})
         if not self.allowed():
             return None
         if url.path == "/api/stop":
             return self.send(200, {"stopping": stop_run()})
+        if url.path == "/api/explain":
+            return self.explain()
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             return self.send(415, {"error": "send JSON"})
         try:
@@ -261,13 +269,37 @@ class Sheet(BaseHTTPRequestHandler):
         try:
             rel = os.path.relpath(source_path(rel), SRC)
             # ./ keeps a file named like an option (-v.c) a file
-            self.stream_run(RUNNER + ["-t", str(timeout), "./" + rel, "--"] + args,
-                            {"file": rel, "args": args, "timeout": timeout})
+            run_args = ["-t", str(timeout), "./" + rel, "--"] + args
+            self.stream_run(RUNNER + run_args, {"file": rel, "args": args, "timeout": timeout}, run_args)
         finally:
             RUN_LOCK.release()
         return None
 
-    def stream_run(self, cmd, meta):
+    def explain(self):
+        """Ask Claude why the last run failed: boardless-explain with that run's arguments and output."""
+        run = LAST["run"]
+        if run is None or run["code"] in (0, None):
+            return self.send(400, {"error": "nothing to explain: the last run didn't fail"})
+        if not EXPLAIN_LOCK.acquire(blocking=False):
+            return self.send(409, {"error": "already asking Claude about this run"})
+        try:
+            p = subprocess.run(EXPLAINER + ["--exit", str(run["code"]), "--log", "-", "--run"] + run["args"],
+                               input=run["log"].encode(), cwd=SRC, capture_output=True, timeout=330)
+        except subprocess.TimeoutExpired:
+            return self.send(504, {"error": "Claude took longer than 5 minutes; try again"})
+        except OSError as e:
+            return self.send(500, {"error": f"could not start the explainer: {e.strerror}"})
+        finally:
+            EXPLAIN_LOCK.release()
+        notes = [clean(ln)[len("[boardless] "):] for ln in p.stderr.splitlines()
+                 if clean(ln).startswith("[boardless] ")]
+        if p.returncode != 0:
+            status = {2: 400, 3: 400}.get(p.returncode, 502)
+            return self.send(status, {"error": notes[-1] if notes else "the explainer failed"})
+        return self.send(200, {"file": run["file"], "code": run["code"],
+                               "text": p.stdout.decode("utf-8", "replace").strip(), "notes": notes})
+
+    def stream_run(self, cmd, meta, run_args):
         t0 = time.monotonic()
         try:
             proc = subprocess.Popen(cmd, cwd=SRC, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -293,13 +325,21 @@ class Sheet(BaseHTTPRequestHandler):
 
         emit({"type": "start", **meta})
         trace = Trace()
+        head, tail, n = [], collections.deque(maxlen=LOG_TAIL), 0
         for raw in iter(lambda: proc.stdout.readline(65536), b""):
-            for ev in trace.feed(clean(raw)):
+            line = clean(raw)
+            n += 1
+            (head if len(head) < LOG_HEAD else tail).append(line)
+            for ev in trace.feed(line):
                 emit(ev)
         code = proc.wait()
         with CURRENT_LOCK:
             stopped = CURRENT["stopped"]
             CURRENT.update(proc=None, stopped=False)
+        left = n - len(head) - len(tail)
+        log = head + ([f"[{left} lines left out here]"] if left > 0 else []) + list(tail)
+        LAST["run"] = {"file": meta["file"], "args": run_args, "code": None if stopped or code < 0 else code,
+                       "log": "\n".join(log) + "\n"}
         emit({"type": "end", "code": code if code >= 0 else None, "stopped": stopped})
         return None
 

@@ -11,3 +11,5 @@ qnx800/
 # build output
 examples/**/*.o
 .DS_Store
+# Python bytecode from the tests
+__pycache__/

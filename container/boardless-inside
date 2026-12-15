@@ -3,6 +3,7 @@
 #
 #   boardless-inside setup <installer.run>     install QNX Software Center, licence and SDP 8.0 (interactive)
 #   boardless-inside run [opts] <file.c>... [-- args]   build with qcc, make a QEMU image, boot, run, report exit code
+#   boardless-inside explain [opts] <file.c>... [-- args]   run; if it fails, ask Claude why (boardless-explain)
 #   boardless-inside doctor                    print what is installed
 set -euo pipefail
 
@@ -224,6 +225,22 @@ cmd_run() {
     exit "$code"
 }
 
+# cmd_explain: cmd_run, then, if the exit code isn't 0, send the source and the run's output to Claude and print
+# its answer. Exits with the program's exit code either way.
+cmd_explain() {
+    mkdir -p "$WORK"
+    local log="$WORK/explain-run.log" code
+    : > "$log"
+    set +e
+    ( cmd_run "$@" ) 2>&1 | tee "$log"
+    code="${PIPESTATUS[0]}"
+    set -e
+    if [ "$code" -ne 0 ]; then
+        python3 /opt/boardless/boardless-explain --exit "$code" --log "$log" --run "$@" || true
+    fi
+    exit "$code"
+}
+
 cmd_doctor() {
     echo "host:     $(uname -sm) (container)"
     echo "sdp:      $([ -f "$SDP/qnxsdp-env.sh" ] && echo "installed at $SDP ($(du -sh "$SDP" 2>/dev/null | cut -f1))" || echo "not installed")"
@@ -238,8 +255,9 @@ main() {
     case "$c" in
         setup) cmd_setup "$@" ;;
         run) cmd_run "$@" ;;
+        explain) cmd_explain "$@" ;;
         doctor) cmd_doctor ;;
-        *) die "usage: boardless-inside setup|run|doctor" 2 ;;
+        *) die "usage: boardless-inside setup|run|explain|doctor" 2 ;;
     esac
 }
 

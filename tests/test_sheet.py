@@ -20,6 +20,7 @@ from importlib.machinery import SourceFileLoader
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.join(os.path.dirname(HERE), "container", "boardless-sheet")
 STUB = os.path.join(HERE, "fixtures", "stub-run.sh")
+EXPLAIN = os.path.join(os.path.dirname(HERE), "container", "boardless-explain")
 KEY = "k3y" * 11
 
 
@@ -238,6 +239,82 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("sdp", body)
         self.assertTrue(body["qemu"].startswith("QEMU emulator version"))
+
+
+class ExplainEndpointTest(unittest.TestCase):
+    """POST /api/explain runs container/boardless-explain on the last failed run, against the fake Messages API
+    from tests/test_explain.py. The tests run in name order: nothing to explain yet, then a failed run."""
+
+    @classmethod
+    def setUpClass(cls):
+        loader = SourceFileLoader("test_explain", os.path.join(HERE, "test_explain.py"))
+        spec = importlib.util.spec_from_loader("test_explain", loader)
+        cls.te = importlib.util.module_from_spec(spec)
+        loader.exec_module(cls.te)
+        cls.fake = cls.te.Fake()
+        cls.src = tempfile.mkdtemp()
+        with open(os.path.join(cls.src, "hello.c"), "w") as f:
+            f.write("int main(void) { return 3; }\n")
+        cls.port = free_port()
+        env = dict(os.environ, BOARDLESS_SHEET_TOKEN=KEY, BOARDLESS_SHEET_PORT=str(cls.port),
+                   BOARDLESS_SHEET_LISTEN=str(cls.port), BOARDLESS_SHEET_BIND="127.0.0.1",
+                   BOARDLESS_SRC=cls.src, BOARDLESS_RUNNER="bash " + STUB,
+                   BOARDLESS_EXPLAINER=f"{sys.executable} -I {EXPLAIN}", BOARDLESS_EXPLAIN_BASE=cls.fake.base,
+                   AWS_BEARER_TOKEN_BEDROCK=cls.te.TOKEN, AWS_REGION="us-east-1")
+        cls.proc = subprocess.Popen([sys.executable, "-I", SERVER], env=env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", cls.port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(5)
+        cls.fake.close()
+        shutil.rmtree(cls.src)
+
+    req = ServerTest.req
+
+    def test_1_nothing_to_explain_before_a_failed_run(self):
+        status, raw, _ = self.req("POST", "/api/explain", {})
+        self.assertEqual(status, 400)
+        self.assertIn("nothing to explain", json.loads(raw)["error"])
+        self.assertEqual(self.fake.requests, [])
+
+    def test_2_explains_the_last_failed_run(self):
+        status, raw, _ = self.req("POST", "/api/run", {"file": "hello.c", "args": "one 'two words'"})
+        self.assertEqual(status, 200)
+        status, raw, _ = self.req("POST", "/api/explain", {})
+        self.assertEqual(status, 200, raw)
+        self.assertNotIn(self.te.TOKEN.encode(), raw)
+        body = json.loads(raw)
+        self.assertEqual((body["file"], body["code"]), ("hello.c", 3))
+        self.assertTrue(body["text"].startswith("What happened: the battery ran flat"))
+        self.assertTrue(any("Amazon Bedrock" in n for n in body["notes"]))
+        user = self.fake.requests[-1]["body"]["messages"][0]["content"]
+        self.assertIn("   1 | int main(void) { return 3; }", user)
+        self.assertIn("hello from the stub", user)
+        self.assertIn("args: one| two words|", user)
+        self.assertIn("exit code: 3", user)
+
+    def test_3_explain_needs_the_key_and_this_host(self):
+        self.assertEqual(self.req("POST", "/api/explain", {}, key=None)[0], 401)
+        self.assertEqual(self.req("POST", "/api/explain", {}, origin="https://evil.example")[0], 403)
+
+    def test_4_api_errors_come_back_as_plain_messages(self):
+        self.fake.status = 403
+        self.fake.reply = {"type": "error", "error": {"type": "permission_error", "message": "no access"}}
+        try:
+            status, raw, _ = self.req("POST", "/api/explain", {})
+        finally:
+            self.fake.status, self.fake.reply = 200, self.te.OK_REPLY
+        self.assertEqual(status, 502)
+        self.assertIn("rejected the credential (403)", json.loads(raw)["error"])
+        self.assertNotIn(self.te.TOKEN.encode(), raw)
 
 
 if __name__ == "__main__":

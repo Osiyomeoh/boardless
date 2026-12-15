@@ -63,6 +63,7 @@
     $("today").textContent = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
     $("controls").addEventListener("submit", start);
     $("stop").addEventListener("click", stop);
+    $("explain").addEventListener("click", explain);
     $("file").addEventListener("change", pick);
     new ResizeObserver(() => draw()).observe($("timing"));
     draw();
@@ -345,8 +346,55 @@
     tb.replaceChildren(frag);
   }
 
+  // ---------- Claude's reading of a run
+  // The server keeps only the last run that ended, so only that one can be asked about. Nothing is sent until the
+  // button is pressed. The answer goes into the page as text, like everything else.
+
+  function renderExplain() {
+    const r = shown;
+    const latest = !!r && r === runs[runs.length - 1] && !live;
+    const can = latest && r.ended && !r.stopped && !r.fault && r.code != null && r.code !== 0;
+    const box = $("explain-box");
+    box.hidden = !(can || r?.answer || r?.answerError);
+    if (box.hidden) return;
+    const ask = can && !r.answer;
+    $("explain").hidden = !ask;
+    $("explain-hint").hidden = !ask;
+    $("explain").disabled = !!r.asking;
+    $("explain").textContent = r.asking ? "Claude is reading" : `Ask Claude about exit ${r.code}`;
+    $("explain-hint").textContent = `Sends ${r.file} and this run's console to Claude.`;
+    $("explain-answer").hidden = !r.answer && !r.answerError;
+    $("explain-by").textContent = r.answer ? `${r.answer.by}. Check it against the source and the console.` : "";
+    $("explain-text").textContent = r.answer ? r.answer.text : r.answerError || "";
+    $("explain-text").classList.toggle("fault", !r.answer);
+  }
+
+  async function explain() {
+    const r = shown;
+    if (!r || r.asking || live) return;
+    r.asking = true;
+    r.answerError = "";
+    status(`Claude is reading ${r.file} and the console of run ${r.n}.`);
+    renderExplain();
+    try {
+      const resp = await fetch("/api/explain", { method: "POST", headers: headers(true), body: "{}" });
+      const body = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(body.error || `the run sheet answered ${resp.status}`);
+      const by = (body.notes || []).find((n) => n.startsWith("answered by "));
+      r.answer = { text: body.text, by: by ? by.replace(/^answered by /, "") : "Claude" };
+      status(`Claude's reading of exit ${r.code} is under the console.`);
+    } catch (e) {
+      r.answerError = e.message;
+      status(e.message, true);
+    } finally {
+      r.asking = false;
+      renderExplain();
+    }
+  }
+
   function renderAll() {
     renderTitle();
+    renderExplain();
     renderConsole();
     renderRuns();
     draw();

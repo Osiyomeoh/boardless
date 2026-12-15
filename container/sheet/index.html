@@ -58,6 +58,16 @@
   <section class="console" aria-labelledby="console-h">
     <h2 id="console-h">Serial console <span class="hint">what the program printed on QNX, and qcc's messages</span></h2>
     <pre id="console" class="mono" tabindex="0"></pre>
+    <div id="explain-box" class="explain" hidden>
+      <div class="explain-ask">
+        <button type="button" id="explain">Ask Claude about this exit</button>
+        <p id="explain-hint" class="hint"></p>
+      </div>
+      <div id="explain-answer" class="answer" hidden>
+        <h3>Claude's reading <span id="explain-by" class="hint"></span></h3>
+        <p id="explain-text"></p>
+      </div>
+    </div>
   </section>
 
   <section class="listing" aria-labelledby="listing-h">

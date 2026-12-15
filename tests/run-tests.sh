@@ -28,6 +28,10 @@ check "run refuses paths outside the current directory (exit 2)" '[ $rc = 2 ]'
 check "die prints the message without its exit code" '[[ "$out" != *" 2" ]]'
 check "unknown command prints usage and exits 2" './boardless frobnicate >/dev/null 2>&1; [ $? = 2 ]'
 check "help shows the run command" './boardless --help | grep -q "boardless run"'
+out="$(env -u AWS_BEARER_TOKEN_BEDROCK -u ANTHROPIC_API_KEY ./boardless explain x.c 2>&1)"; rc=$?
+check "explain with no Claude credential stops before Docker (exit 3)" '[ $rc = 3 ] && [[ "$out" == *AWS_BEARER_TOKEN_BEDROCK* ]]'
+check "credentials go to the container by name only, never NAME=value" '[[ " ${CLAUDE_ENV[*]} " != *=* ]] && [[ " ${CLAUDE_ENV[*]} " == *" -e AWS_BEARER_TOKEN_BEDROCK "* ]]'
+check "a file named explain is not explain mode" '! grep -q "\"\$1\" = explain\|\${1:-}\" = explain" boardless'
 unset DOCKER_CLI_HINTS
 # shellcheck disable=SC2317,SC2329  # the stub is called through dock (SC2329 is shellcheck 0.11's name for it)
 docker() { printf '%s\n' "${DOCKER_CLI_HINTS-unset}"; }

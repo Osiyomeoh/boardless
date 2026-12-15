@@ -189,6 +189,15 @@ ol#source { list-style: none; padding: var(--s2) 0; counter-reset: line; white-s
 ol#source li { counter-increment: line; padding-left: 5ch; position: relative; min-height: 1.5em; }
 ol#source li::before { content: counter(line); position: absolute; left: 0; width: 3.5ch; text-align: right; color: var(--ink-2); }
 
+/* Claude's reading of a run: a note under the console, between rules. No display rule on the boxes, so [hidden] works. */
+.explain { margin-top: var(--s3); }
+.explain-ask { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s3); align-items: center; }
+.explain-ask .hint { margin: 0; flex: 1 1 14em; }
+.answer { margin-top: var(--s3); border-bottom: var(--hair); padding: 0 0 var(--s3); }
+.answer h3 { font-size: var(--t-s); font-weight: 700; margin: 0 0 var(--s1); }
+.answer p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer p.fault { color: var(--fault); }
+
 /* Runs: a revision-history table */
 .table-wrap { overflow-x: auto; border-top: var(--frame); }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }

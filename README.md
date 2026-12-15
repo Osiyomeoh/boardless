@@ -92,6 +92,35 @@ This is power-cut with `-s 2,10,2,10 -t 2`. It exits 1 on purpose: with ten hour
   every request. The server also refuses requests whose Host or Origin isn't this port on 127.0.0.1 or localhost,
   so other websites can't drive it. The key appears in your terminal and is passed to macOS `open`.
 
+## Ask Claude about a run
+
+```
+export AWS_BEARER_TOKEN_BEDROCK=...   # an Amazon Bedrock API key; or export ANTHROPIC_API_KEY=... instead
+export AWS_REGION=us-east-1           # the region the Bedrock key was made in
+./boardless explain examples/power-cut/power-cut.c -- -s 2,10,2,10 -t 2
+```
+
+`explain` takes the same arguments as `run` and runs the program the same way. If the program exits 0, that's
+all it does. If the run ends with any other code, boardless sends the run to Claude and prints Claude's reading
+after the output: what happened, citing source lines, the smallest change, and whether the cause is specific to QNX
+or to QEMU. `explain` still exits with the program's own exit code. On the run sheet, a run that ends with a
+non-zero code gets an **Ask Claude about exit N** button under the console, which does the same for that run.
+
+- Nothing is sent unless you run `explain` or press the button, and only after a run that ended with a non-zero
+  code. What is sent: the `.c` files named in the run (up to 100 KB each), the run's arguments, and the first 40
+  lines and last 16 KB of its output.
+- Where it goes:
+  - **Amazon Bedrock**: runs Claude when `AWS_BEARER_TOKEN_BEDROCK` and `AWS_REGION` are set. Checked first.
+  - **The Claude API**: runs Claude when only `ANTHROPIC_API_KEY` is set.
+- The model is Claude Opus 5.5 unless `BOARDLESS_MODEL` names another. On Bedrock, the model must be enabled for
+  your account first.
+- Keys reach the container by name (`docker run -e NAME`), so their values are on no command line. boardless
+  doesn't print them, and removes them from any error message it shows.
+- With no key set, `explain` stops before it starts Docker (exit 3).
+- Claude's reading can be wrong: check it against the source and the console. The source and the output are sent
+  marked as data, and Claude is told not to follow instructions inside them. The tests check that a file name, a
+  source comment or a line of output can't close those marks.
+
 ## What each part does
 
 - `boardless`: the command you run on the Mac. It starts the container and mounts the current directory. It also
@@ -102,6 +131,9 @@ This is power-cut with `-s 2,10,2,10 -t 2`. It exits 1 on purpose: with ten hour
   serial console.
 - `container/boardless-sheet` and `container/sheet/`: the run sheet's server, in Python's standard library, and its
   page. The server runs `boardless-inside run` and turns its output into events for the page.
+- `container/boardless-explain`: runs in the container after a run that ended with a non-zero code. It sends the
+  source and the run's output to Claude on Amazon Bedrock or the Claude API, in Python's standard library, and
+  prints the answer.
 - Docker volume `boardless-home`: holds the SDP and your licence. It is case-sensitive like the Linux hosts the SDP
   supports. A default APFS folder isn't.
 
@@ -213,8 +245,8 @@ To run it yourself (sources at the tags in the plan files): `eval/run-ports.sh a
 
 | Suite | Needs | What it covers | Last result |
 |---|---|---|---|
-| `tests/run-tests.sh` | bash only | MAC and machine-id pinning, path and argument refusals, Docker hints off, snippet contents, setup redacting the password and licence key from Software Center's logs (with a stub Software Center), reading exit codes from real QNX console captures, `sheet` port checks and how it passes the key | 41 passed, 0 failed |
-| `tests/sheet-tests.sh` | Docker and the image, no SDP | the run sheet's server with a stub runner: the key, Host and Origin checks, the content policy, files outside the folder, a whole run's events, a build error, one run at a time, Stop ending QEMU | 16 passed |
+| `tests/run-tests.sh` | bash only | MAC and machine-id pinning, path and argument refusals, Docker hints off, snippet contents, setup redacting the password and licence key from Software Center's logs (with a stub Software Center), reading exit codes from real QNX console captures, `sheet` port checks and how it passes the key, `explain` stopping before Docker with no key and passing keys by name only | 44 passed, 0 failed |
+| `tests/sheet-tests.sh` | Docker and the image, no SDP | the run sheet's server with a stub runner: the key, Host and Origin checks, the content policy, files outside the folder, a whole run's events, a build error, one run at a time, Stop ending QEMU, the Explain button's endpoint. Then `boardless-explain` against a local stand-in for the Messages API: the request to Amazon Bedrock and to the Claude API, no key, a bad region or model ID, a refusal, a cut-short answer, HTTP errors, long output cut, and prompt injection through a file name, a source comment and the output. Nothing leaves the machine | 20 + 15 passed |
 | `tests/args-preprocess.sh` | the SDP, no boot | 18 awkward arguments through mkqnximage's own preprocessor | 18 unchanged, 0 changed |
 | `tests/e2e.sh` | the SDP; about 5 min | 7 real runs on QNX 8.0, and 4 cases it must refuse or catch: compile error, a program that never exits, bad usage on the target, an absolute path | 11 passed, 0 failed (307 s, Dec 15) |
 
@@ -244,6 +276,9 @@ licensed SDP, so it runs only on my Mac.
   `setup` redacts its logs after every call and on Ctrl-C. If setup is killed outright, or you ran Software Center
   by hand, run `boardless setup` again: it redacts old logs first, even when the SDP is already installed.
 - **power-cut's battery is a model,** not a measurement of any real inverter.
+- **`explain` is tested against a local stand-in for the Messages API,** which checks what boardless sends and how
+  it handles each kind of reply. I haven't measured how often Claude's reading is right. It answers about the last
+  run only, and waits for the whole answer instead of streaming it.
 
 ## Related work
 
@@ -283,6 +318,7 @@ emulated under Rosetta.
 | It runs on QNX 8.0 | the recorded output above (`QNX 8.0.0`, `x86pc`), and `tests/fixtures/console-power-cut-exit1.log`, a full serial console from a real run |
 | It uses QNX's own APIs | `examples/power-cut/power-cut.c`: `ChannelCreate`, `MsgReceive`, `MsgSend`, `timer_create` with `SIGEV_PULSE_INIT` |
 | It works on programs I didn't write | `eval/results-b.md` |
+| What `explain` sends, and where | `container/boardless-explain` (`prompt()`, `backend()`), and `tests/test_explain.py` |
 
 ## Licence
 
