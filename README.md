@@ -2,6 +2,9 @@
 
 Build C for QNX 8.0 and run it on a QEMU target from an Apple Silicon Mac, in one command.
 
+[Video, 174 s](https://youtu.be/Y_fCuDex4jQ): hello and power-cut running on QNX, the run sheet asking Claude, the
+held-out test and the limits.
+
 QNX SDP 8.0 installs on x86_64 Linux and Windows hosts only, and not on macOS or ARM hosts
 ([host requirements](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.qnxsdp.quickstart/topic/requirements.html),
 [8.0.4 release notes](https://www.qnx.com/developers/docs/relnotes8.0/com.qnx.doc.release_notes/topic/8.0.4_prod_release_notes/8.0.4_rn.html)).
