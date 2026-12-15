@@ -27,7 +27,7 @@ check "run refuses paths outside the current directory (exit 2)" '[ $rc = 2 ]'
 check "unknown command prints usage and exits 2" './boardless frobnicate >/dev/null 2>&1; [ $? = 2 ]'
 check "help shows the run command" './boardless --help | grep -q "boardless run"'
 unset DOCKER_CLI_HINTS
-# shellcheck disable=SC2317  # the stub is called through dock
+# shellcheck disable=SC2317,SC2329  # the stub is called through dock (SC2329 is shellcheck 0.11's name for it)
 docker() { printf '%s\n' "${DOCKER_CLI_HINTS-unset}"; }
 hints="$(dock -- true 2>/dev/null)"; unset -f docker
 check "docker runs with its CLI hints off (no 'What's next' advert after a non-zero exit)" '[ "$hints" = false ]'
