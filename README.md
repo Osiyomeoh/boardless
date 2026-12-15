@@ -216,11 +216,29 @@ licensed SDP, so it runs only on my Mac.
 
 ## Related work
 
-- twinbench's [guide to installing SDP 8.0 on an Apple Silicon Mac](https://github.com/Wertyk/twinbench/blob/main/guide/install-qnx-sdp-macos.md)
-  also runs the SDP tools in a `linux/amd64` container. It boots an aarch64 target in QEMU on macOS itself, so
-  the target isn't emulated twice the way boardless's x86_64 target is. It is a guide you follow step by step.
+Several hackathon entries bring QNX 8.0 to an Apple Silicon Mac. These are the closest I found on GitHub on Dec 15.
+
+- QNX's blog post [How to Use macOS to Develop for QNX](https://qnx.software/en/blog/2026/how-to-use-macos-to-develop-for-qnx)
+  sets up an Ubuntu Docker container to build in, then copies the program over ssh to a target you already have.
+  It doesn't boot a target.
+- [qnxrun](https://github.com/DesignMaster-Solutions/qnxrun) runs the same loop as boardless: `qcc` in Docker,
+  `mkqnximage`, an x86_64 target in QEMU, and the program's exit code back on the Mac. It also keeps the target
+  up between runs, has a JUnit test mode, and checks each binary's hash on the target.
+- [qnx-mac](https://github.com/aacruzgon/qnx-mac) compiles on the Mac itself with Homebrew's LLVM against the
+  SDP's headers, and runs an aarch64 target in QEMU on macOS. Its README reports a 2 s boot. It handles C, C++
+  and Rust.
+- [qMora](https://github.com/crjstobal/qmora) is a Mac app that installs the SDP and runs aarch64 targets.
+  [qnx-hvf](https://github.com/zzunkie/qnx-hvf) runs CMake tests in an aarch64 guest under Apple's Hypervisor
+  framework.
+- Two guides follow the same route step by step: twinbench's
+  [guide to installing SDP 8.0 on an Apple Silicon Mac](https://github.com/Wertyk/twinbench/blob/main/guide/install-qnx-sdp-macos.md)
+  and [qnx8-apple-silicon](https://github.com/LeDenti/qnx8-apple-silicon).
 - [qnx-quicktest](https://github.com/eonnie-lanaa/qnx-quicktest) builds, boots and tests C on QNX 8.0 in one
   command, on a Linux host.
+
+Each of these that boots a target on the Mac has you install QEMU, or LLVM as well, on macOS. boardless needs
+only Docker Desktop, because QEMU runs inside the container too. That is also why it's slower: the target is
+emulated under Rosetta.
 
 ## Codelab
 
